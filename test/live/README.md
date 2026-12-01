@@ -35,8 +35,8 @@ names and counts, and the server compares the two sides in memory.
 ## Two rules: no orphans, one harness at a time
 
 Both live harnesses here (`run.sh` and `workers.py`) follow the two rules of agent-browser's
-`test/live/README.md` (board ab-v16.78), with the same guard, `harness_guard.py` (the same file in
-both repositories), and the same lock file:
+`test/live/README.md`, with a copy of agent-browser's guard, `harness_guard.py`
+(each repository keeps its own copy; this one also has `--caller`), and the same lock file:
 
 1. **No orphans.** Before its first Xvfb or Chromium, a harness starts the guard, a process of its
    own outside the driver's process tree and session. While the driver runs, the guard records each
@@ -85,8 +85,11 @@ process of `down`. After a successful `up`, `run.sh` exits with the live run's o
 ab-v16.89). When a step of `up` fails, `run.sh` exits with that step's own code (board ab-v16.92),
 also after `run.sh up` alone. Two exceptions: when `down` itself fails (the guard still runs after
 30 s), `run.sh` exits 1, and a SIGINT or SIGTERM in `up` after the guard's answer ends it with 130.
-A SIGTERM while the guard waits for the lock ends `run.sh` at once; in `all` mode its guard then
-ends too, because its driver is gone.
+A SIGTERM while the guard waits for the lock ends `run.sh` at once, and its guard then ends too,
+without the lock: in `all` mode because its driver is gone, after `run.sh up` alone because
+`run.sh` (the guard's `--caller`) ended before the run's first pid file. The same rule ends the
+guard of `run.sh up` alone, and frees the lock, when `run.sh` ends by a signal after the guard's
+answer but before its first pid file (for example a SIGTERM before `up`'s INT/TERM trap).
 
 `run.sh` never takes the X displays 0, 90 (agentwatch's agent browser on the Linux server, the operator's),
 147, 190, 191 or 192, whatever `LIVE_DISPLAY` is (`RESERVED_DISPLAYS`, the same list as in
@@ -115,7 +118,9 @@ test/live/run.sh down "$run"         # stop every process of the run
 Each run makes its own folder `test/live/.run/<stamp>/` (git-ignored). It
 holds `results.json`, the screenshots (`shots/`), and the logs (`logs/`:
 `events.jsonl` is the server's request log, page logs and the stub daemon's
-messages; `host.log` is the native host's log). The two Unix sockets
+messages; `host.log` is the native host's log). The run folder is 0700, and in `all` mode the
+files that `live.py` writes there are 0600 (`up`'s `umask 077`): only this user and its own
+processes read them, so they keep that mode. The two Unix sockets
 (`daemon.sock`, `ctl.sock`) are in a short private folder `/tmp/aw-live.XXXXXX`
 (0700, named in the run's `env.json`; `<sockets>` below): a socket path holds at
 most 107 bytes, so the harness also runs from a checkout with a long path. The script deletes

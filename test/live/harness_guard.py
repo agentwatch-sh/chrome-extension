@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """The live harnesses' guard (board ab-v16.78): one harness at a time for each user, and no Xvfb, Chromium or other
-process of a harness after its driver ends, also after a kill -9 of the driver. The same file is
-test/live/harness_guard.py in agent-browser and in chrome-extension. Linux only. Python 3 standard library only.
+process of a harness after its driver ends, also after a kill -9 of the driver. agent-browser keeps its own copy of
+this file (test/live/harness_guard.py); both copies take the same lock file. Only this copy has --caller. Linux only.
+Python 3 standard library only.
 
 A harness (the driver) starts the guard before it starts Xvfb or Chromium, and starts nothing until the guard says
 "locked" (or "nested"):
 
   python3 -I harness_guard.py --name NAME --driver PID [--wait SECONDS] [--channel-fd N]   (the pipe form)
   python3 -I harness_guard.py --name NAME --driver PID --pid-dir DIR --log FILE   (a shell driver: the pid-file form)
-  python3 -I harness_guard.py --name NAME --driver 0 --pid-dir DIR --log FILE --limit SECONDS   (no driver: run.sh up)
+  python3 -I harness_guard.py --name NAME --driver 0 [--caller PID] --pid-dir DIR --log FILE --limit SECONDS   (no driver: run.sh up)
 
 The guard first leaves the driver's process tree (a fork whose parent exits at once, then setsid): a signal to the
 driver's process group or session, or a kill of the driver's tree, does not reach it. It ignores SIGINT and SIGHUP. It
@@ -39,24 +40,27 @@ names, if that process is in the driver's tree or started after the guard: "trac
 driver (the pipe form: fd 0, or --channel-fd N; Node's client uses fd 3, because Node closes a child's stdin when that
 child exits, and the guard's first process exits at once), or one pid in each file of --pid-dir (the pid-file form).
 The driver's end: that pipe closes (the kernel closes it also at a kill -9 of the driver) or is missing, the driver's
-pid is gone or has a new start time, a SIGTERM to the guard, or the --limit. Then the guard sends SIGTERM to each
-recorded process that still runs with its recorded start time, and to their children; after 5 s it sends SIGKILL to
-those still there; it waits until they are gone (at most 20 s in all), names them on stderr, and only then ends,
-which frees the lock. It signals through the record's pidfd, so a process that took a recorded pid later gets no
-signal; only when pidfd_open fails with an error other than ESRCH (for example no fd left) does it check the start
-time right before the signal. After a SIGTERM, the guard takes a new process of the driver's tree into its records
-only if that process started before the SIGTERM (its start time, with TERM_EARLY_S of margin): the process that asks for
-the stop can run in that tree (run.sh down in the EXIT trap of its all mode), and its own processes (down's sleep) are
-not the run's (board ab-v16.89). The processes that it recorded before, the pids that the driver names, and the
-children of recorded processes are still the run's.
+pid is gone or has a new start time, a SIGTERM to the guard, or the --limit. With --driver 0, --caller names the
+process that starts the run (run.sh up): its end while the pid folder is still empty (it started nothing, for example
+after a SIGTERM to it in the lock wait or before its INT/TERM trap) ends the guard too, in the lock wait without the
+lock. Then the guard sends SIGTERM to each recorded process that still runs with its recorded start time, and to their
+children; after 5 s it sends SIGKILL to those still there; it waits until they are gone (at most 20 s in all), names
+them on stderr, and only then ends, which frees the lock. It signals through the record's pidfd, so a process that
+took a recorded pid later gets no signal; only when pidfd_open fails with an error other than ESRCH (for example no fd
+left) does it check the start time right before the signal. After a SIGTERM, the guard takes a new process of the
+driver's tree into its records only if that process started before the SIGTERM (its start time, with TERM_EARLY_S of
+margin): the process that asks for the stop can run in that tree (run.sh down in the EXIT trap of its all mode), and
+its own processes (down's sleep) are not the run's. The processes that it recorded before, the pids
+that the driver names, and the children of recorded processes are still the run's.
 
 The limit: a process that leaves the driver's tree within 0.5 s of its start (a double fork, for example a daemon's
 server or a crash handler such as crashpad) and that the driver does not name escapes the records. So does a process
 of the driver's tree that started less than about 0.03 s before a SIGTERM, if no poll recorded it and the driver does
 not name it.
 
-The clients: test/live/guard.ts (agent-browser's Node harnesses), start_guard() below (a Python driver), and the
-pid-file form (chrome-extension's run.sh). RESERVED_DISPLAYS below: the X displays that no harness takes.
+The clients of this copy: start_guard() below (workers.py, a Python driver) and the pid-file form (run.sh).
+agent-browser's Node harnesses (its test/live/guard.ts) use agent-browser's copy. RESERVED_DISPLAYS below: the X
+displays that no harness takes.
 """
 
 import argparse
@@ -80,8 +84,8 @@ REFUSED = 75
 TERM_EARLY_S = 0.02
 TICK_NS = 10 ** 9 // os.sysconf("SC_CLK_TCK")  # the unit of a /proc start time, in ns
 # The X displays that no harness takes, whatever its own setting is: 0 (a desktop), 90 (agentwatch's agent browser on
-# the Linux server, the operator's), 147, 190, 191, 192 (other programs' displays on the Linux server). chrome-extension's run.sh and
-# agent-browser's guard.ts keep the same list (their tests compare it with this one).
+# the Linux server, the operator's), 147, 190, 191, 192 (other programs' displays on the Linux server). run.sh keeps
+# the same list (a test compares them); agent-browser's guard.ts follows the list of agent-browser's copy.
 RESERVED_DISPLAYS = (0, 90, 147, 190, 191, 192)
 
 
@@ -202,6 +206,7 @@ class Guard:
         self.reason = None
         self.term_start = None  # after a SIGTERM: the start time before which a tree process is the run's
         self.my_start = stat_of(os.getpid())[1]
+        self.caller = None
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
         signal.signal(signal.SIGTERM, self.on_term)
@@ -263,6 +268,19 @@ class Guard:
     def driver_gone(self):
         return self.a.driver and not same(self.a.driver, self.driver_start)
 
+    def caller_ended_early(self):
+        """Once the pid folder has a file, the caller may end."""
+        if self.caller is None or same(*self.caller):
+            return False
+        # Listed only after the caller's end is seen: each pid file that it wrote is in the listing then.
+        try:
+            named = os.listdir(self.a.pid_dir)
+        except OSError:
+            named = []
+        if named:
+            self.caller = None
+        return not named
+
     def lock(self):
         path = lock_path()
         if path != default_lock_path():
@@ -279,7 +297,7 @@ class Guard:
                 break
             except BlockingIOError:
                 pass
-            if self.driver_gone():
+            if self.driver_gone() or self.caller_ended_early():
                 sys.exit(0)
             waited = time.monotonic() - t0
             if waited >= self.a.wait:
@@ -368,6 +386,9 @@ class Guard:
                             self.record(pid, t[pid])
             if self.missing:
                 self.reason = self.reason or "the driver's pipe (fd %d) is missing" % self.a.channel_fd
+            if self.reason is None and self.caller_ended_early():
+                self.reason = "the caller %d ended before the run's first pid file" % self.caller[0]
+                say(self.name, "%s; the guard ends, and the lock is free" % self.reason)
             if self.a.limit and time.monotonic() - t0 >= self.a.limit:
                 self.reason = self.reason or "the run reached its limit of %d s" % self.a.limit
             self.prune()
@@ -430,6 +451,7 @@ def main(argv):
     p.add_argument("--log", help="the pid-file form: the guard's stderr after the lock (the run's log file)")
     p.add_argument("--channel-fd", type=int, default=0, help="the pipe form's fd (default 0, stdin)")
     p.add_argument("--limit", type=int, default=0, help="the run's limit in seconds (0: none)")
+    p.add_argument("--caller", type=int, default=0, help="with --driver 0: the process that starts the run (run.sh up)")
     a = p.parse_args(argv)
     a.name = "".join(c if c.isalnum() or c in "-_.:/" else "-" for c in a.name)[:60] or "harness"
     if a.driver == 0 and not (a.pid_dir and a.limit):
@@ -441,6 +463,10 @@ def main(argv):
     st = stat_of(a.driver) if a.driver else (0, 0, "R", "")
     if st is None:
         print("refused the driver %d does not run" % a.driver, flush=True)
+        return 2
+    caller = stat_of(a.caller) if a.caller else None
+    if a.caller and (a.driver or caller is None):
+        print("refused --caller needs --driver 0 and a caller that runs", flush=True)
         return 2
     # Leave the driver's tree: the parent ends at once, and the child gets a session of its own.
     if os.fork():
@@ -465,6 +491,7 @@ def main(argv):
     close_inherited(set() if a.pid_dir or a.channel_missing else {a.channel_fd})
     g = Guard(a)
     g.driver_start = st[1]
+    g.caller = (a.caller, caller[1]) if caller else None
     print(g.lock(), flush=True)
     devnull = os.open(os.devnull, os.O_RDWR)
     os.dup2(devnull, 1)
