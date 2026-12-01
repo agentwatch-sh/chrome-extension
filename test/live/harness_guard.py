@@ -50,7 +50,7 @@ took a recorded pid later gets no signal; only when pidfd_open fails with an err
 left) does it check the start time right before the signal. After a SIGTERM, the guard takes a new process of the
 driver's tree into its records only if that process started before the SIGTERM (its start time, with TERM_EARLY_S of
 margin): the process that asks for the stop can run in that tree (run.sh down in the EXIT trap of its all mode), and
-its own processes (down's sleep) are not the run's (board ab-v16.89). The processes that it recorded before, the pids
+its own processes (down's sleep) are not the run's. The processes that it recorded before, the pids
 that the driver names, and the children of recorded processes are still the run's.
 
 The limit: a process that leaves the driver's tree within 0.5 s of its start (a double fork, for example a daemon's

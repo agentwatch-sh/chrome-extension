@@ -1,4 +1,4 @@
-// The live harnesses' guard (board ab-v16.78; test/live/harness_guard.py, a copy of agent-browser's): stand-in
+// The live harnesses' guard (test/live/harness_guard.py, a copy of agent-browser's): stand-in
 // drivers start the guard as run.sh (a shell, its pid files) and workers.py (Python, start_guard) do, then stand-in
 // processes (an "Xvfb", a "Chromium" with a child, a "server"). After a kill -9 of the driver, ps must find none of
 // them within GONE_MS. A second harness waits for the lock until the first harness's processes are gone; its wait has a
