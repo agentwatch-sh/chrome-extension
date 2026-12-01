@@ -133,11 +133,12 @@ up() {  # [all]
   # The harness lock and the guard, before the displays are chosen. The guard
   # reads each pid file of $run/pids and stops those processes (and their
   # children) at the driver's end: this script's end in `all` mode, else `down`
-  # or LIVE_UP_LIMIT. It leaves this script's process tree at once.
+  # or LIVE_UP_LIMIT, or this script's end before its first pid file
+  # (--caller). It leaves this script's process tree at once.
   if [ "${1:-}" = all ]; then
     set -- --driver "$$"
   else
-    set -- --driver 0 --limit "${LIVE_UP_LIMIT:-3600}"
+    set -- --driver 0 --caller "$$" --limit "${LIVE_UP_LIMIT:-3600}"
   fi
   answer=$(python3 -I -B "$HERE/harness_guard.py" --name chrome-extension-live "$@" --pid-dir "$run/pids" --log "$run/logs/guard.log") || true
   case "$answer" in
@@ -219,7 +220,8 @@ EOF
 # ending in /harness_guard.py, and the field after a field --pid-dir is
 # exactly $2/pids (whole fields, not a part of one).
 guard_of() {  # PID RUN
-  args=$(tr '\0' '\n' <"/proc/$1/cmdline" 2>/dev/null) || return 1
+  # The group: dash reports a failed < on stderr before a 2>/dev/null of the same command applies.
+  args=$({ tr '\0' '\n' <"/proc/$1/cmdline"; } 2>/dev/null) || return 1
   printf '%s\n' "$args" | grep -q -x '.*/harness_guard\.py' || return 1
   printf '%s\n' "$args" | grep -A1 -x -e '--pid-dir' | tail -n +2 | grep -q -x -F -e "$2/pids"
 }
