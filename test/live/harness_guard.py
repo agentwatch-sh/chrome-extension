@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The live harnesses' guard (board ab-v16.78): one harness at a time for each user, and no Xvfb, Chromium or other
-process of a harness after its driver ends, also after a kill -9 of the driver. The same file is
-test/live/harness_guard.py in agent-browser and in chrome-extension. Linux only. Python 3 standard library only.
+process of a harness after its driver ends, also after a kill -9 of the driver. agent-browser keeps its own copy of
+this file (test/live/harness_guard.py); both copies take the same lock file. Only this copy has --caller. Linux only.
+Python 3 standard library only.
 
 A harness (the driver) starts the guard before it starts Xvfb or Chromium, and starts nothing until the guard says
 "locked" (or "nested"):
@@ -57,8 +58,9 @@ server or a crash handler such as crashpad) and that the driver does not name es
 of the driver's tree that started less than about 0.03 s before a SIGTERM, if no poll recorded it and the driver does
 not name it.
 
-The clients: test/live/guard.ts (agent-browser's Node harnesses), start_guard() below (a Python driver), and the
-pid-file form (chrome-extension's run.sh). RESERVED_DISPLAYS below: the X displays that no harness takes.
+The clients of this copy: start_guard() below (workers.py, a Python driver) and the pid-file form (run.sh).
+agent-browser's Node harnesses (its test/live/guard.ts) use agent-browser's copy. RESERVED_DISPLAYS below: the X
+displays that no harness takes.
 """
 
 import argparse
@@ -82,8 +84,8 @@ REFUSED = 75
 TERM_EARLY_S = 0.02
 TICK_NS = 10 ** 9 // os.sysconf("SC_CLK_TCK")  # the unit of a /proc start time, in ns
 # The X displays that no harness takes, whatever its own setting is: 0 (a desktop), 90 (agentwatch's agent browser on
-# the Linux server, the operator's), 147, 190, 191, 192 (other programs' displays on the Linux server). chrome-extension's run.sh and
-# agent-browser's guard.ts keep the same list (their tests compare it with this one).
+# the Linux server, the operator's), 147, 190, 191, 192 (other programs' displays on the Linux server). run.sh keeps
+# the same list (a test compares them); agent-browser's guard.ts follows the list of agent-browser's copy.
 RESERVED_DISPLAYS = (0, 90, 147, 190, 191, 192)
 
 
@@ -267,7 +269,7 @@ class Guard:
         return self.a.driver and not same(self.a.driver, self.driver_start)
 
     def caller_ended_early(self):
-        """True when the caller ended while the pid folder is empty. Once the folder has a file, the caller may end."""
+        """Once the pid folder has a file, the caller may end."""
         if self.caller is None or same(*self.caller):
             return False
         # Listed only after the caller's end is seen: each pid file that it wrote is in the listing then.

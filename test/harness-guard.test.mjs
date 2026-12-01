@@ -1,4 +1,4 @@
-// The live harnesses' guard (board ab-v16.78; test/live/harness_guard.py, the same file as agent-browser's): stand-in
+// The live harnesses' guard (board ab-v16.78; test/live/harness_guard.py, a copy of agent-browser's): stand-in
 // drivers start the guard as run.sh (a shell, its pid files) and workers.py (Python, start_guard) do, then stand-in
 // processes (an "Xvfb", a "Chromium" with a child, a "server"). After a kill -9 of the driver, ps must find none of
 // them within GONE_MS. A second harness waits for the lock until the first harness's processes are gone; its wait has a
@@ -481,7 +481,11 @@ test("run.sh up alone: a run.sh that ends after its guard's answer but before th
     pids.push(guard);
     return { r, run, guard, log: () => readFileSync(join(run, "logs/guard.log"), "utf8") };
   };
-  const lockFree = () => spawnSync("python3", ["-I", "-B", GUARD, "--name", "probe", "--driver", String(process.pid), "--wait", "1"], { env, encoding: "utf8", timeout: 20_000 });
+  const lockFree = () => {
+    const probe = mkdtempSync(join(dir, "probe-"));
+    return spawnSync("python3", ["-I", "-B", GUARD, "--name", "probe", "--driver", "0", "--limit", "1", "--wait", "1", "--pid-dir", probe, "--log", join(probe, "guard.log")],
+      { env, encoding: "utf8", timeout: 20_000 });
+  };
   try {
     // The copy's steps come after up's INT/TERM trap. A SIGKILL there ends run.sh as a SIGTERM before that trap does:
     // no trap and no down run.
@@ -494,13 +498,12 @@ test("run.sh up alone: a run.sh that ends after its guard's answer but before th
     assert.match(probe.stdout, /^locked /, `the lock is free: ${probe.stdout}${probe.stderr}`);
     pids.push(Number(probe.stdout.split(" ")[1]));
     assert.deepEqual(await goneWithin([Number(probe.stdout.split(" ")[1])], GONE_MS), []);
-    // A successful up: run.sh ends at once after its first pid file, and its guard keeps the run until down.
     const s = await up("ok", `  sleep 621 >/dev/null 2>&1 & echo $! >"$run/pids/xvfb.1"
   trap - EXIT INT TERM`);
-    assert.equal(s.r.status, 0, s.r.stderr);
-    assert.equal(s.r.stdout.trim(), s.run);
     const xvfb = Number(readFileSync(join(s.run, "pids/xvfb.1"), "utf8"));
     pids.push(xvfb);
+    assert.equal(s.r.status, 0, s.r.stderr);
+    assert.equal(s.r.stdout.trim(), s.run);
     await sleep(1500);
     assert.deepEqual(running([s.guard, xvfb]).sort(), [s.guard, xvfb].sort(), `the run lives after run.sh: ${s.log()}`);
     assert.match(lockFree().stdout, /^refused /, "the run's guard holds the lock");
@@ -508,6 +511,23 @@ test("run.sh up alone: a run.sh that ends after its guard's answer but before th
     assert.equal(d.status, 0, d.stderr);
     assert.deepEqual(running([s.guard, xvfb]), []);
   } finally { stopOwn(pids); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the guard refuses --caller with a driver or with a caller that does not run, and takes no lock", { skip }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "ce-guard-"));
+  const driver = spawn("sleep", ["30"], { stdio: "ignore" });
+  try {
+    mkdirSync(join(dir, "pids"));
+    const env = { ...process.env, HARNESS_LOCK: join(dir, "harness.lock") };
+    const noPid = Number(readFileSync("/proc/sys/kernel/pid_max", "utf8")) + 1;
+    for (const args of [["--driver", String(driver.pid), "--caller", String(driver.pid)], ["--driver", "0", "--caller", String(noPid), "--limit", "60"]]) {
+      const r = spawnSync("python3", ["-I", "-B", GUARD, "--name", "caller", ...args, "--pid-dir", join(dir, "pids"), "--log", join(dir, "guard.log")], { env, encoding: "utf8", timeout: 20_000 });
+      assert.equal(r.status, 2, `${args.join(" ")}: ${r.stdout}${r.stderr}`);
+      assert.equal(r.stdout, "refused --caller needs --driver 0 and a caller that runs\n");
+    }
+    assert.equal(existsSync(join(dir, "harness.lock")), false, "no lock taken");
+    assert.equal(existsSync(join(dir, "guard.log")), false);
+  } finally { driver.kill("SIGKILL"); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("a record whose pid another process took since (another start time) gets no signal; a record with its own start time does", { skip }, () => {

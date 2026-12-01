@@ -35,8 +35,8 @@ names and counts, and the server compares the two sides in memory.
 ## Two rules: no orphans, one harness at a time
 
 Both live harnesses here (`run.sh` and `workers.py`) follow the two rules of agent-browser's
-`test/live/README.md` (board ab-v16.78), with the same guard, `harness_guard.py` (the same file in
-both repositories), and the same lock file:
+`test/live/README.md` (board ab-v16.78), with a copy of agent-browser's guard, `harness_guard.py`
+(each repository keeps its own copy; this one also has `--caller`), and the same lock file:
 
 1. **No orphans.** Before its first Xvfb or Chromium, a harness starts the guard, a process of its
    own outside the driver's process tree and session. While the driver runs, the guard records each
