@@ -89,6 +89,7 @@ export class Receiver {
       this.fetchWindow.restored(data);
     };
     this.att.holds.onKept = (tabId) => this.popups.paused(tabId);
+    this.att.onEagerOn = (tabId) => this.popups.lookUp(tabId, true);
     this.#listen();
   }
 
@@ -255,6 +256,16 @@ export class Receiver {
     return got;
   }
 
+  // A page of sourceTabId opened tabId (a popup; C10, each tab's scope).
+  opened(tabId, sourceTabId) {
+    const ids = Number.isInteger(tabId) && Number.isInteger(sourceTabId);
+    const unmarked = Number.isInteger(tabId) && this.map.unmark(tabId);
+    const got = ids ? this.adoptTab(tabId, this.map.opener(sourceTabId)) : null;
+    if (unmarked && !(got && got.mark)) this.#markRules();
+    if (ids) this.guard.opened(tabId, sourceTabId);
+    this.popups.adopted(tabId, got);
+  }
+
   // windows.create with the mark "act" (C10, the act window): act.js.
   createAct(scope, data, op) {
     return this.act.create(scope, data, op, NO_LIST);
@@ -412,12 +423,7 @@ export class Receiver {
       const tabId = details && details.tabId;
       this.popups.target(tabId);
       return this.map.whenRestored(() => {
-        const ids = Number.isInteger(tabId) && Number.isInteger(details.sourceTabId);
-        const unmarked = Number.isInteger(tabId) && this.map.unmark(tabId);
-        const got = ids ? this.adoptTab(tabId, this.map.opener(details.sourceTabId)) : null;
-        if (unmarked && !(got && got.mark)) this.#markRules();
-        if (ids) this.guard.opened(tabId, details.sourceTabId);
-        this.popups.adopted(tabId, got);
+        if (!this.popups.byOpener(tabId)) this.opened(tabId, details && details.sourceTabId);
         this.emit("webNavigation.onCreatedNavigationTarget", { details });
         this.popups.announced(tabId);
       });

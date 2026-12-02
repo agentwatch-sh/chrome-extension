@@ -548,6 +548,7 @@ test("an event above MAX_TO_DAEMON goes as bridge.tooLarge with what the relay n
   s.f.chrome.tabs.onUpdated.fire(9, { title: big }, { id: 9, title: big });
   s.f.chrome.tabs.onCreated.fire({ id: 10, pendingUrl: "data:text/html," + big });
   fireTimers(s, NEW_TAB_WAIT_MS); // a tab with no navigation target: its event NEW_TAB_WAIT_MS late (part 1b)
+  await flush(); // and after its opener look-up
   s.f.chrome.webNavigation.onCreatedNavigationTarget.fire({ sourceTabId: 7, tabId: 11, url: "data:text/html," + big });
   s.f.chrome.downloads.onCreated.fire({ id: 3, url: "data:text/plain," + big });
   const want = V.eventVectors.filter((v) => v.ev.ev === "bridge.tooLarge").map((v) => v.ev);
@@ -707,7 +708,8 @@ test("the eager attach: one op of the tab's chain attaches the new tab and start
   ]);
   assert.equal(s.att.isBridgeTab(9), false, "a bridge tab only once its hold is on");
   await flush();
-  assert.equal(callsSince(s.f, mark).length, 3);
+  // The tab had no navigation target: the opener look-up on its attachment, in the op.
+  assert.deepEqual(callsSince(s.f, mark).slice(3), [["debugger.sendCommand", [{ tabId: 9 }, "Target.getTargetInfo", {}]]]);
   assert.deepEqual(s.evs().slice(before), [{ t: "ev", ch: "bridge", ev: "tabs.onCreated", tab: POPUP, attached: true, held: true }]);
   assert.equal(s.att.isBridgeTab(9), true);
   assert.equal(holdTimers(s).length, 1);
@@ -716,10 +718,12 @@ test("the eager attach: one op of the tab's chain attaches the new tab and start
 test("the eager attach: off, a tab of the agent's own origin, Chrome's refusal, a failed Fetch.enable, the relay first", async () => {
   const own = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/x.html";
   const cases = [
-    ["off", { off: true }, { attached: false, held: false }, []],
+    // Off: the opener look-up's own attach.
+    ["off", { off: true }, { attached: false, held: false }, ["debugger.attach", "debugger.sendCommand", "debugger.detach"]],
     ["own origin", { tab: { ...POPUP, pendingUrl: own } }, { attached: false, held: false }, []],
+    ["own origin, off", { off: true, tab: { ...POPUP, pendingUrl: own } }, { attached: false, held: false }, []],
     ["Chrome refuses the attach", { attach: "Cannot access a chrome:// URL" }, { attached: false, held: false, error: "Cannot access a chrome:// URL" }, ["debugger.attach", "debugger.sendCommand", "debugger.getTargets"]],
-    ["Fetch.enable fails", { fetch: "No tab with given id 9." }, { attached: true, held: false }, ["debugger.attach", "debugger.sendCommand", "debugger.getTargets"]],
+    ["Fetch.enable fails", { fetch: "No tab with given id 9." }, { attached: true, held: false }, ["debugger.attach", "debugger.sendCommand", "debugger.getTargets", "debugger.sendCommand"]],
   ];
   for (const [name, c, want, calls] of cases) {
     const s = await setup();
@@ -732,6 +736,7 @@ test("the eager attach: off, a tab of the agent's own origin, Chrome's refusal, 
     await flush();
     // Off: a tab with no navigation target gets its event NEW_TAB_WAIT_MS late (part 1b).
     if (c.off) fireTimers(s, NEW_TAB_WAIT_MS);
+    await flush();
     assert.deepEqual(s.evs().at(-1), { t: "ev", ch: "bridge", ev: "tabs.onCreated", tab, ...want }, name);
     assert.deepEqual(callsSince(s.f, mark).map(([p]) => p), calls, name);
     assert.equal(s.att.isBridgeTab(9), want.attached, name);

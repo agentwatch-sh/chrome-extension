@@ -12,9 +12,9 @@ import { Bridge } from "../agent/bridge.js";
 import { HOLD_MAX_MS } from "../agent/hold.js";
 import { receiver } from "../agent/receiver.js";
 import { makeFakeChrome } from "./fake-chrome.mjs";
-import { NEW_TAB_WAIT_MS, RETRY_AFTER_MS, RETRY_START_MS, RULE_QUIET_MS } from "../agent/popups.js";
+import { NEW_TAB_WAIT_MS, OPENER_WAIT_MS, RETRY_AFTER_MS, RETRY_START_MS, RULE_QUIET_MS } from "../agent/popups.js";
 import { TOMBSTONE_MS } from "../agent/tabmap.js";
-import { flush, startReceiver } from "./receiver-harness.mjs";
+import { callsSince, flush, startReceiver } from "./receiver-harness.mjs";
 
 const B = JSON.parse(readFileSync(new URL("./vectors/bridge.json", import.meta.url), "utf8"));
 const vectorEv = (pred) => B.eventVectors.find((v) => pred(v.ev, v)).ev;
@@ -804,4 +804,183 @@ test("with no chrome.webRequest the bridge still starts, logs one line, and the 
   await s.fire(RETRY_AFTER_MS);
   assert.deepEqual(reloads(s), []);
   assert.deepEqual(s.notices(), [notice(9, "a.example")]);
+});
+
+// ---- the opener look-up: a new tab with no navigation target ----
+
+// Two scopes with a list each: my-repo (tab 7, list md: a.example) and vedlo-x (tab 8, list v: b.example).
+const TWO = { lists: { md: ["a.example"], v: ["b.example"] }, scopes: { [B.scope]: "md", "vedlo-x": "v" }, default: null };
+const twoSetup = (eager = false) => popupSetup({ eager, tabs: [blank(7), blank(8), blank(3)], copy: { "tab:7": B.scope, "tab:8": "vedlo-x" }, scopes: TWO });
+
+// A popup of opener that gets no navigation target (Chrome sends none when the opener's document failed or was
+// stopped). Its target info names the opener's target ("F" + opener); chrome.tabs' openerTabId names tab 3.
+function lostPopup(s, { id = 9, opener = 7 } = {}) {
+  if (!s.f.targets_.some((t) => t.tabId === opener)) s.f.targets_.push({ id: "F" + opener, tabId: opener, type: "page", attached: false });
+  s.f.openers_.set(id, "F" + opener);
+  return openPopup(s, { id, source: opener, opener: 3, navTarget: false });
+}
+
+const asked = (s, tabId) => s.f.callsTo("debugger.sendCommand").filter(([t, m]) => t.tabId === tabId && m === "Target.getTargetInfo");
+const ruled = (s, tabId) => s.f.sessionRules_.some((r) => (r.condition.tabIds ?? []).includes(tabId));
+
+test("the opener look-up, eager attach off: a tab with no navigation target takes the scope of the opener that its target info names, before its tabs.onCreated, through an attach for the look-up only; never openerTabId; no made-up event", async () => {
+  const s = await popupSetup();
+  nav(s, "onCommitted", 7, "https://a.example/start");
+  await flush();
+  const before = s.evs().length;
+  const mark = s.f.calls.length;
+  lostPopup(s);
+  await flush();
+  assert.deepEqual(names(s, before), [], "its tabs.onCreated waits NEW_TAB_WAIT_MS");
+  await s.fire(NEW_TAB_WAIT_MS);
+  assert.deepEqual(names(s, before), [`bridge.tabScope:9:${B.scope}`, "tabs.onCreated:9"]);
+  assert.equal(s.r.map.scopeOf(9), B.scope);
+  assert.equal(s.f.storage_.session["tab:9"], B.scope, "its key is in the copy");
+  assert.ok(ruled(s, 9), "its list's rules name it");
+  assert.equal(s.r.guard.from(9), "a.example", "the guard's from: its opener's");
+  assert.deepEqual(callsSince(s.f, mark).filter(([p]) => p.startsWith("debugger.")), [
+    ["debugger.attach", [{ tabId: 9 }, "1.3"]],
+    ["debugger.sendCommand", [{ tabId: 9 }, "Target.getTargetInfo", {}]],
+    ["debugger.getTargets", []],
+    ["debugger.detach", [{ tabId: 9 }]],
+  ]);
+  assert.equal(s.r.att.isBridgeTab(9), false);
+});
+
+test("the opener look-up, eager attach on: in the eager op, on the tab's own attachment; the tab takes the scope before its tabs.onCreated, and its hold ends as a popup's", async () => {
+  const s = await popupSetup({ eager: true });
+  const before = s.evs().length;
+  lostPopup(s);
+  await flush();
+  assert.deepEqual(names(s, before), [`bridge.tabScope:9:${B.scope}`], "its tabs.onCreated is held, as a popup's");
+  assert.equal(s.r.map.scopeOf(9), B.scope);
+  assert.ok(ruled(s, 9));
+  assert.equal(s.r.att.isBridgeTab(9), true);
+  assert.equal(s.f.callsTo("debugger.attach").filter(([t]) => t.tabId === 9).length, 1, "the eager attach only");
+  assert.deepEqual(asked(s, 9), [[{ tabId: 9 }, "Target.getTargetInfo", {}]]);
+  s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", paused("h1"));
+  await flush();
+  assert.deepEqual(names(s, before), [`bridge.tabScope:9:${B.scope}`, "tabs.onCreated:9"]);
+  assert.deepEqual(created(s, 9, before).map((e) => [e.attached, e.held]), [[true, true]]);
+});
+
+test("the opener look-up: a tab of a marked opener is marked (no scope, no key, no bridge.tabScope), eager attach on and off; on, its hold ends and it is detached; the operator's own tab is never looked up", async () => {
+  for (const eager of [false, true]) {
+    const s = await popupSetup({ eager });
+    // The operator's tab (Ctrl+T): marked in its tabs.onCreated.
+    s.f.tabs_.push({ id: 20, windowId: 1, url: "", pendingUrl: "chrome://newtab/" });
+    s.f.targets_.push({ id: "F20", tabId: 20, type: "page", attached: false });
+    s.f.chrome.tabs.onCreated.fire({ id: 20, windowId: 1, url: "", pendingUrl: "chrome://newtab/" });
+    await s.fire(NEW_TAB_WAIT_MS);
+    assert.equal(s.r.map.isMarked(20), true);
+    const before = s.evs().length;
+    lostPopup(s, { opener: 20 });
+    await flush();
+    await s.fire(NEW_TAB_WAIT_MS);
+    const name = `eager ${eager}`;
+    assert.equal(s.r.map.isMarked(9), true, name);
+    assert.equal(s.r.map.has(9), false, name);
+    assert.equal(Object.hasOwn(s.f.storage_.session, "tab:9"), false, name);
+    assert.deepEqual(names(s, before), ["tabs.onCreated:9"], name);
+    assert.deepEqual(created(s, 9, before).map((e) => [e.attached, e.held]), [[false, false]], name);
+    assert.equal(s.r.att.isBridgeTab(9), false, name);
+    assert.deepEqual(asked(s, 9).length, 1, name);
+    if (eager) {
+      assert.ok(s.f.callsTo("debugger.sendCommand").some(([t, m]) => t.tabId === 9 && m === "Fetch.disable"), "its hold ended");
+      assert.ok(s.f.callsTo("debugger.detach").some(([t]) => t.tabId === 9), "it is detached");
+    }
+    assert.deepEqual(asked(s, 20), [], name);
+    assert.ok(!s.f.callsTo("debugger.attach").some(([t]) => t.tabId === 20), name);
+  }
+});
+
+test("the opener look-up gives no scope, as before: no openerId, an openerId of no tab, an opener of no scope, a refused attach, a failed command, and an answer after OPENER_WAIT_MS (it changes nothing)", async () => {
+  const failing = (s, method, e) => {
+    s.f.impl[method] = async (...a) => {
+      if (method !== "debugger.sendCommand" || a[1] === "Target.getTargetInfo") throw new Error(e);
+      return {};
+    };
+  };
+  const cases = [
+    ["no openerId", (s) => s.f.openers_.delete(9)],
+    ["an openerId of no tab", (s) => s.f.openers_.set(9, "F-none")],
+    ["an opener of no scope", (s) => {
+      s.f.targets_.push({ id: "F3", tabId: 3, type: "page", attached: false });
+      s.f.openers_.set(9, "F3");
+    }],
+    ["a refused attach", (s) => failing(s, "debugger.attach", "Cannot access a chrome:// URL"), { eager: false }],
+    ["a failed command", (s) => failing(s, "debugger.sendCommand", "No target with given id found")],
+  ];
+  for (const eager of [false, true]) {
+    for (const [what, edit, only] of cases) {
+      if (only && only.eager !== eager) continue;
+      const name = `${what}, eager ${eager}`;
+      const s = await popupSetup({ eager });
+      const before = s.evs().length;
+      const mark = s.f.calls.length;
+      lostPopup(s);
+      edit(s);
+      await flush();
+      await s.fire(NEW_TAB_WAIT_MS);
+      assert.deepEqual(names(s, before), ["tabs.onCreated:9"], name);
+      assert.equal(s.r.map.has(9), false, name);
+      assert.equal(s.r.map.isMarked(9) || s.r.map.isOrphan(9), false, name);
+      assert.equal(s.r.popups.has(9), false, name);
+      const looked = callsSince(s.f, mark).filter(([p, a]) => (p === "debugger.attach" && !eager) || (p === "debugger.sendCommand" && a[1] === "Target.getTargetInfo"));
+      assert.ok(looked.length > 0 && looked.every(([, a]) => a[0].tabId === 9), `${name}: the look-up ran`);
+    }
+    // An answer that comes after OPENER_WAIT_MS: the event goes with no scope at the limit, and the answer changes nothing.
+    const s = await popupSetup({ eager });
+    let answer;
+    s.f.impl["debugger.sendCommand"] = (t, m) => (m === "Target.getTargetInfo" ? new Promise((r) => (answer = r)) : Promise.resolve({}));
+    const before = s.evs().length;
+    lostPopup(s);
+    await flush();
+    await s.fire(NEW_TAB_WAIT_MS);
+    assert.equal(typeof answer, "function", `eager ${eager}: the look-up asked`);
+    assert.deepEqual(names(s, before), [], `eager ${eager}: the event waits for the look-up`);
+    assert.equal(s.pending(OPENER_WAIT_MS).length, 1);
+    await s.fire(OPENER_WAIT_MS);
+    assert.deepEqual(names(s, before), ["tabs.onCreated:9"], `eager ${eager}`);
+    answer({ targetInfo: { targetId: "F9", type: "page", openerId: "F7" } });
+    await flush();
+    assert.deepEqual(names(s, before), ["tabs.onCreated:9"], `eager ${eager}: the late answer changes nothing`);
+    assert.equal(s.r.map.has(9), false);
+  }
+});
+
+test("the navigation target stays the first source: one after the look-up's adoption changes nothing (it goes to the relay as Chrome sent it); one during the look-up adopts the tab, and the look-up's answer changes nothing", async () => {
+  for (const eager of [false, true]) {
+    const name = `eager ${eager}`;
+    const s = await twoSetup(eager);
+    lostPopup(s);
+    await flush();
+    await s.fire(NEW_TAB_WAIT_MS);
+    let before = s.evs().length;
+    const rules = s.f.callsTo("declarativeNetRequest.updateSessionRules").length;
+    const keys = s.f.callsTo("storage.session.set").length;
+    // A late navigation target that names another source (tab 8, of scope vedlo-x).
+    const details = { ...NAV_TARGET.chrome[1][0], sourceTabId: 8, tabId: 9, url: URL_A };
+    s.f.chrome.webNavigation.onCreatedNavigationTarget.fire(structuredClone(details));
+    await flush();
+    assert.deepEqual(names(s, before), ["webNavigation.onCreatedNavigationTarget:9"], name);
+    assert.deepEqual(s.evs().at(-1), ev("webNavigation.onCreatedNavigationTarget", { details }), name);
+    assert.equal(s.r.map.scopeOf(9), B.scope, name);
+    assert.equal(s.f.callsTo("declarativeNetRequest.updateSessionRules").length, rules, `${name}: no rule update`);
+    assert.equal(s.f.callsTo("storage.session.set").length, keys, `${name}: no key write`);
+    // A navigation target during the look-up (of tab 10, whose target info names tab 7): its source, tab 8, wins.
+    let answer;
+    s.f.impl["debugger.sendCommand"] = (t, m) => (m === "Target.getTargetInfo" ? new Promise((r) => (answer = r)) : Promise.resolve({}));
+    before = s.evs().length;
+    openPopup(s, { id: 10, source: 8, opener: 3, navTarget: false });
+    await flush();
+    await s.fire(NEW_TAB_WAIT_MS);
+    assert.equal(typeof answer, "function", `${name}: the look-up asked`);
+    navTargetOf(s, 10, 8);
+    await flush();
+    answer({ targetInfo: { targetId: "F10", type: "page", openerId: "F7" } });
+    await flush();
+    assert.equal(s.r.map.scopeOf(10), "vedlo-x", name);
+    assert.deepEqual(names(s, before).filter((n) => n.startsWith("bridge.tabScope")), ["bridge.tabScope:10:vedlo-x"], name);
+  }
 });

@@ -43,6 +43,12 @@
 // - A popup of a marked tab (the operator's own; part 1d) is marked too. For
 //   the retry its list is its operator value: with "*" every host is covered,
 //   with a list name that list, with null none.
+// - The opener look-up (C10, each tab's scope). Chrome sends no
+//   onCreatedNavigationTarget for a tab that a document opens whose load
+//   failed or was stopped, or that a blob: document opens (CanSendEvents in
+//   extensions/browser/api/web_navigation/frame_navigation_state.cc;
+//   measured on Chromium 156). Target.getTargetInfo's openerId still names
+//   the opener's target.
 //
 // No log line holds a URL or a host.
 import { call } from "./attach.js";
@@ -53,6 +59,7 @@ export const NEW_TAB_WAIT_MS = 50;
 export const RULE_QUIET_MS = 50;
 export const RETRY_AFTER_MS = 50;
 export const RETRY_START_MS = 1000;
+export const OPENER_WAIT_MS = 200;
 export const BLOCKED = "net::ERR_BLOCKED_BY_CLIENT";
 
 const isBlank = (url) => typeof url === "string" && /^about:blank([?#]|$)/.test(url);
@@ -66,6 +73,7 @@ const isBlank = (url) => typeof url === "string" && /^about:blank([?#]|$)/.test(
 class Popup {
   scope = undefined; // undefined: not adopted yet; null: no scope (or the orphan set, or marked); else its scope
   marked = false; // a popup of a marked tab: marked too
+  byOpener = false; // the opener look-up adopted it (C10: a late navigation target changes nothing)
   ruleEnd = null; // when the rule update that put it under its list ended
   entries = null; // its list then (ANY: every host; null: no list, or the update failed)
   navStarted = false; // a main-frame navigation that is not about:blank started
@@ -141,6 +149,56 @@ export class Popups {
     return p.marked ? map.isMarked(p.tabId) : map.scopeOf(p.tabId) === p.scope && !map.isOrphan(p.tabId);
   }
 
+  byOpener(tabId) {
+    const p = this.#popups.get(tabId);
+    return p !== undefined && p.byOpener;
+  }
+
+  // ---- the opener look-up ----
+
+  // Never rejects. eager: in the eager attach's op, on its attachment.
+  lookUp(tabId, eager) {
+    if (!this.#mayLook(tabId)) return Promise.resolve();
+    const ask = () => this.#openerOf(tabId);
+    const asked = call(() => (eager ? ask() : this.#r.att.lookUp(tabId, ask)));
+    return this.#within(asked, OPENER_WAIT_MS).then((opener) => {
+      if (opener !== null) return this.#r.map.whenRestored(() => this.#adoptBy(tabId, opener));
+    });
+  }
+
+  #mayLook(tabId) {
+    const map = this.#r.map;
+    return Number.isInteger(tabId) && !this.#popups.has(tabId) && !map.has(tabId) && !map.isMarked(tabId) &&
+      !map.isOrphan(tabId) && !map.isIncognito(tabId) && !map.isGone(tabId) && !this.#r.att.isRestoreTab(tabId);
+  }
+
+  async #openerOf(tabId) {
+    const c = this.#r.chrome;
+    const info = await call(() => c.debugger.sendCommand({ tabId }, "Target.getTargetInfo", {}));
+    const id = info && info.targetInfo ? info.targetInfo.openerId : undefined;
+    if (typeof id !== "string" || id === "") return null;
+    const targets = await call(() => c.debugger.getTargets());
+    const t = (Array.isArray(targets) ? targets : []).find((x) => x && x.id === id && x.type === "page");
+    return t && Number.isInteger(t.tabId) && t.tabId !== tabId ? t.tabId : null;
+  }
+
+  #adoptBy(tabId, opener) {
+    if (!this.#mayLook(tabId) || this.#r.map.opener(opener) === null) return;
+    this.target(tabId);
+    const p = this.#popups.get(tabId);
+    if (!p) return;
+    p.byOpener = true;
+    this.#r.opened(tabId, opener);
+  }
+
+  #within(promise, ms) {
+    let timer = null;
+    const late = new Promise((resolve) => {
+      timer = this.#clock.setTimer(() => resolve(null), ms);
+    });
+    return Promise.race([promise.then((v) => v, () => null), late]).finally(() => this.#clock.clearTimer(timer));
+  }
+
   #ruleEnded(p, ok) {
     if (this.#popups.get(p.tabId) !== p) return;
     const cur = this.#r.map.current;
@@ -171,14 +229,20 @@ export class Popups {
   // ---- tabs.onCreated ----
 
   // The eager attach is off: the event goes after the navigation target, or
-  // NEW_TAB_WAIT_MS late when none comes.
-  created(tab, fields) {
+  // NEW_TAB_WAIT_MS late and after the opener look-up (look) when none comes.
+  created(tab, fields, look = true) {
     const p = this.#popups.get(tab.id);
     if (p && p.scope !== undefined) return this.#emitCreated(tab, fields);
     const w = { tab, fields, timer: null };
     // A popup whose navigation target came first waits only for its scope.
-    if (!p) w.timer = this.#clock.setTimer(() => this.#flushWaiting(tab.id, w), NEW_TAB_WAIT_MS);
+    if (!p) w.timer = this.#clock.setTimer(() => this.#waited(tab.id, w, look), NEW_TAB_WAIT_MS);
     this.#waiting.set(tab.id, w);
+  }
+
+  #waited(tabId, w, look) {
+    if (this.#waiting.get(tabId) !== w) return;
+    w.timer = null;
+    void (look ? this.lookUp(tabId, false) : Promise.resolve()).then(() => this.#flushWaiting(tabId, w));
   }
 
   // The popup's navigation target went to the relay (after its bridge.tabScope).

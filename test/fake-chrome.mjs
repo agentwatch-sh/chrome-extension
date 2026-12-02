@@ -30,6 +30,10 @@
 // it lives, cookies.getAll({storeId: "1"}) answers its cookies; else it rejects with Chrome's
 // 'Invalid cookie store id: "1".'.
 //
+// For the opener look-up (C10, each tab's scope): Target.getTargetInfo of a
+// tab of fake.openers_ (tabId -> the opener's target id) names that opener in
+// its openerId.
+//
 // For the worker removal of the recorded origins (C5): webNavigation.getAllFrames
 // gives fake.frames_.get(tabId) when the test set it, else the main frame of a
 // tab of fake.tabs_ at its url, and null for a tab that does not exist (as
@@ -93,6 +97,7 @@ export function makeFakeChrome() {
     dynamicRules_: [],
     trackNewTabs: false,
     frames_: new Map(), // tabId -> the frames that webNavigation.getAllFrames gives
+    openers_: new Map(), // tabId -> the openerId of its Target.getTargetInfo
     created_: new Map(), // tabId -> windowId: the tabs of tabs.create, with trackNewTabs
     chrome: null,
   };
@@ -302,6 +307,10 @@ export function makeFakeChrome() {
           if (!t) throw new Error("No target with given id found");
           fake.closeTab(t.tabId);
           return { success: true };
+        }
+        if (method === "Target.getTargetInfo" && fake.openers_.has(target.tabId)) {
+          const t = fake.targets_.find((x) => x.tabId === target.tabId);
+          return { targetInfo: { targetId: t ? t.id : "T" + target.tabId, type: "page", openerId: fake.openers_.get(target.tabId) } };
         }
         if (method === "Fetch.fulfillRequest" && fake.paused.has(params.requestId)) {
           const { tabId, url } = fake.paused.get(params.requestId);

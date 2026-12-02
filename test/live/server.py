@@ -671,6 +671,13 @@ awLog('page-load', {via: new URLSearchParams(location.search).get('via')});
 addEventListener('pagehide', () => navigator.sendBeacon('/__log', JSON.stringify({kind: 'pagehide', page: location.pathname})));
 </script></head><body><h1>page __HOST__</h1></body></html>"""
 
+# A page whose own load window.stop() ends while an image still loads: Chrome then sends no
+# webNavigation.onCreatedNavigationTarget for a tab that the page opens (C10, the opener look-up).
+STOPPED_HTML = r"""<!doctype html><html><head><meta charset="utf-8"><title>stopped</title><script>__COMMON__
+awLog('page-load', {});
+setTimeout(() => window.stop(), 300);
+</script></head><body><h1>stopped __HOST__</h1><img src="/slow" width="1" height="1"></body></html>"""
+
 SW_PAGE_HTML = r"""<!doctype html><html><head><meta charset="utf-8"><title>sw</title><script>__COMMON__
 (async () => {
   await navigator.serviceWorker.register('/sw.js', {scope: '/'});
@@ -1027,6 +1034,14 @@ def make_handler(world: World) -> type:
                 return self._send(200, common(FRAME_HTML))
             if p == "/img.png":
                 return self._send(200, PNG, "image/png")
+            if p == "/stopped":
+                return self._send(200, common(STOPPED_HTML).replace("__HOST__", host))
+            if p == "/slow":
+                time.sleep(10)
+                try:
+                    return self._send(200, PNG, "image/png")
+                except OSError:  # the page's window.stop() closed the connection
+                    return None
             if p == "/s.js":
                 return self._send(200, "window.awSubScript = true;", "text/javascript")
             if p == "/api":

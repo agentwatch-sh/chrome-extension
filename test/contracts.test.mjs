@@ -11,7 +11,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { CHANNELS, MAX_TO_DAEMON, PART_BYTES, ChannelJoiner, splitParts } from "../agent/wire.js";
-import { NEW_TAB_WAIT_MS, RETRY_AFTER_MS, RETRY_START_MS, RULE_QUIET_MS } from "../agent/popups.js";
+import { NEW_TAB_WAIT_MS, OPENER_WAIT_MS, RETRY_AFTER_MS, RETRY_START_MS, RULE_QUIET_MS } from "../agent/popups.js";
 import { normalizeEntry } from "../shared/domains.js";
 
 const read = (p) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
@@ -1633,6 +1633,24 @@ test("part 1b's decisions are the contract (ab-v16.32, PR #21 questions 1 to 4):
   for (const old of ["A POST is not sent again", "The packed agent has no `webRequest`", "a POST that Chrome does not send again", "Part 1b's live test measures the delay", "or 50 ms late when none comes"]) {
     assert.ok(!says(C10, old), `gone: ${old}`);
   }
+});
+
+// The opener look-up (receiver 0.3.18): Chrome's rule that loses the navigation target, the look-up's two
+// attachments, the first source, its wait with the receiver's value, and its limit.
+test("C10 states the opener look-up of a popup with no navigation target: CanSendEvents, the attachment, the first source, OPENER_WAIT_MS, the limit", () => {
+  for (const s of [
+    "Chrome sends `webNavigation.onCreatedNavigationTarget` only when the opening frame's document passes `FrameNavigationState::CanSendEvents()`",
+    "The receiver sends `Target.getTargetInfo` on the tab's own session and maps its `openerId` to a tab with `chrome.debugger.getTargets()`",
+    "While it is off, it attaches the tab for the look-up only, in the tab's chain, and detaches it at the look-up's end",
+    "the new tab takes it exactly as a popup takes its `sourceTabId`'s",
+    "The navigation target stays the first source.",
+    "The receiver makes up no event",
+    "Its `blocked` notice goes at once, and it gets no retry",
+    "With the eager attach on or off, the `tabs.onCreated` of a tab with no navigation target waits for its opener look-up (at most `OPENER_WAIT_MS`)",
+  ]) assert.ok(says(C10, s), s);
+  assert.ok(C10.includes(`\`OPENER_WAIT_MS = ${OPENER_WAIT_MS}\``), "C10 has `OPENER_WAIT_MS = 200`");
+  assert.equal(OPENER_WAIT_MS, 200);
+  assert.ok(!says(C10, "or `NEW_TAB_WAIT_MS` late when none comes. Other events"), "gone: the old order rule");
 });
 
 // Part 1d (board ab-v16.34): C10 states the operator mark as the receiver builds it, with its measures and its limits,
