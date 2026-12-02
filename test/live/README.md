@@ -224,12 +224,11 @@ lists and opens a tab of scope `live` at `www.opener.localhost/stopped`: a page 
 `OPENER_TRIALS` popups by `window.open`, with the eager attach on, then off. The case checks:
 
 - the opener's load ended with a main-frame `webNavigation.onErrorOccurred`;
-- each popup gets no navigation target, and its `bridge.tabScope` comes before its `tabs.onCreated`,
-  with the scope `live` in `bridge.tabScopes`;
-- with the eager attach on, the popup is attached and held, and its page loads after
-  `bridge.release`;
-- with the eager attach off, the popup's first request leaves before the look-up and DNR blocks
-  it (the limit of C10), and the popup's next navigation (`Page.navigate`) loads;
+- with the eager attach on, each popup gets no navigation target, its `bridge.tabScope` comes
+  before its `tabs.onCreated` (the scope `live` in `bridge.tabScopes`), it is attached and held, no
+  `blocked` notice names it, and its page loads after `bridge.release`;
+- with the eager attach off, no look-up runs: each popup gets no navigation target and no scope,
+  as before 0.3.18, and a `blocked` notice names its first request;
 - each popup's own `Target.getTargetInfo` names the opener's target, the target info of a tab of
   `tabs.create` names no opener, and the bridge refuses (`not an agent tab`) the operator's marked
   tabs of Ctrl+T and Ctrl+N. `chrome.debugger` answers `Target.getTargetInfo` for its own target
@@ -239,19 +238,24 @@ lists and opens a tab of scope `live` at `www.opener.localhost/stopped`: a page 
 `<run>/popup-opener.json` holds the rows.
 
 Run of 2026-12-01 on the Linux server, Chromium 156.0.8078.114, receiver 0.3.18 (unpacked `agent/`),
-`run.sh up`, `run.sh test <run> link popup_opener`, `run.sh down` (`LIVE_DISPLAY=150`, under the
-shared heavy lock): **8 checks, 7 passed**. The five checks of `popup_opener` passed: 10 of 10
-popups had no navigation target and got `bridge.tabScope` before `tabs.onCreated`, in scope `live`;
-with the eager attach on, 5 of 5 were attached and held and loaded after the release; with it off,
-4 of 5 first requests were blocked and the next navigation loaded, and 1 of 5 loaded at once. Each
-popup's target info named the opener; the tab of `tabs.create` had no `openerId`. The one failure
-is the `link` case's hello check (the feature `blanket` since 0.3.16, above).
+`OPENER_TRIALS=10`, `run.sh up`, `run.sh test <run> link popup_opener`, `run.sh down`
+(`LIVE_DISPLAY=150`, under the shared heavy lock): **7 checks, 6 passed**. The four checks of
+`popup_opener` passed: with the eager attach on, 10 of 10 popups had no navigation target, got
+`bridge.tabScope` before `tabs.onCreated` in scope `live`, were attached and held, had no `blocked`
+notice and loaded after the release; with it off, 10 of 10 had no scope and a `blocked` notice.
+Each popup's target info named the opener; the tab of `tabs.create` had no `openerId`. The one
+failure is the `link` case's hello check (the feature `blanket` since 0.3.16, above). A run just
+before it (5 trials, a receiver that took an empty history for a copy's) adopted 4 of 5 with the
+eager attach on; the fifth got no scope.
 
-The target info of the operator's tabs, measured outside this harness (browser-level CDP, Chromium
-156.0.8078.114 on a private Xvfb display, keys by xdotool while a local web page was the active
-tab): a tab of Ctrl+T and a tab of Ctrl+N had no `openerId`, at its `Target.targetCreated` and 1 s
-later (3 of 3 each), while a popup of `window.open` named that page, also with `noopener` (3 of 3
-each). The look-up skips a marked tab anyway.
+The target info of the operator's tabs and of copies of tabs, measured outside this harness
+(browser-level CDP and a small extension that attaches and holds each new tab as the receiver does,
+Chromium 156.0.8078.114 on a private Xvfb display, keys and clicks by xdotool): a tab of Ctrl+T and
+a tab of Ctrl+N had no `openerId` (3 of 3 each, a local web page active), while a popup of
+`window.open` named that page, also with `noopener` (3 of 3 each). A copy of a tab
+(`chrome.tabs.duplicate`, a middle-click on Back, Forward or Reload) named its source's opener, and
+every entry of its history was a `reload` entry (9 of 9, with Ctrl+Shift+T); no history entry of
+14 popups of 7 kinds was. C10 gives the rows.
 
 ## Run it with Google Chrome 157
 

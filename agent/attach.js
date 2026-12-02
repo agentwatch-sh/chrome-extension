@@ -15,8 +15,6 @@
 // The receiver's close (removals.js) is one op of the tab's chain too: it
 // uses the bridge's attachment when the tab has one, else an attach for the
 // close only, which makes no bridge tab (no hold, no event to the relay).
-// So is the opener look-up of a new tab while the eager attach is off
-// (popups.js), with an attach for the look-up only.
 
 import { Holds } from "./hold.js";
 
@@ -162,10 +160,9 @@ export class Attachments {
   // that became such a tab meanwhile (a popup of a marked tab, whose
   // navigation target came during the attach, or whose opener look-up ran
   // in the op) gets its hold ended and its attachment detached, and is no
-  // bridge tab. A tab whose attachment Chrome
-  // ends during the op (the tab closed) is no bridge tab either. Gives the
-  // fields of the tabs.onCreated event: attached, held, and error when
-  // Chrome refused the attach.
+  // bridge tab. A tab whose attachment Chrome ends during the op (the tab
+  // closed) is no bridge tab either. Gives the fields of the tabs.onCreated
+  // event: attached, held, and error when Chrome refused the attach.
   attachNewTab(tabId, skip = () => false) {
     const no = { attached: false, held: false };
     const skipped = typeof skip === "function" ? skip : () => skip;
@@ -209,20 +206,6 @@ export class Attachments {
       } finally {
         this.#eager.delete(tabId);
         this.#gone.delete(tabId);
-      }
-    });
-  }
-
-  // The opener look-up while the eager attach is off (popups.js; C10, each
-  // tab's scope).
-  lookUp(tabId, fn) {
-    return this.#queue(tabId, "lookup", async () => {
-      if (this.#tabs.has(tabId)) return fn();
-      await call(() => this.#chrome.debugger.attach({ tabId }, PROTOCOL_VERSION));
-      try {
-        return await fn();
-      } finally {
-        await call(() => this.#chrome.debugger.detach({ tabId })).catch(() => {});
       }
     });
   }

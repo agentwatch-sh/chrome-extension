@@ -89,7 +89,7 @@ export class Receiver {
       this.fetchWindow.restored(data);
     };
     this.att.holds.onKept = (tabId) => this.popups.paused(tabId);
-    this.att.onEagerOn = (tabId) => this.popups.lookUp(tabId, true);
+    this.att.onEagerOn = (tabId) => this.popups.lookUp(tabId);
     this.#listen();
   }
 
@@ -256,7 +256,6 @@ export class Receiver {
     return got;
   }
 
-  // A page of sourceTabId opened tabId (a popup; C10, each tab's scope).
   opened(tabId, sourceTabId) {
     const ids = Number.isInteger(tabId) && Number.isInteger(sourceTabId);
     const unmarked = Number.isInteger(tabId) && this.map.unmark(tabId);
@@ -363,6 +362,7 @@ export class Receiver {
     // context. The map learns each incognito tab here (C5, C10).
     c.tabs.onCreated.addListener((tab) => {
       this.map.noteTab(tab);
+      this.popups.noteCreated(tab);
       if (!tab || !Number.isInteger(tab.id) || tab.incognito === true || !startsAtNewTab(tab)) return;
       const id = tab.id;
       if (this.popups.has(id) || this.map.has(id) || this.map.isOrphan(id) || this.map.isGone(id) || this.att.isRestoreTab(id)) return;

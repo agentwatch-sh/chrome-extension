@@ -379,12 +379,12 @@ export class Bridge {
     // hold of the tab are on (or failed) and its opener look-up ended, and a
     // popup whose hold is on keeps it longer (popups.js); an event of the tab
     // that Chrome fires meanwhile can come before it. Off, it comes after the
-    // tab's navigation target, or NEW_TAB_WAIT_MS late and after the opener
-    // look-up when none comes (popups.js). The eager attach
-    // skips a tab of the agent package's own origin and a marked tab: the
-    // receiver's listener of this event marks the operator's tab before this
-    // one runs, and a popup of a marked tab that its navigation target marks
-    // during the attach is detached at the attach's end (attach.js).
+    // tab's navigation target, or NEW_TAB_WAIT_MS late when none comes
+    // (popups.js). The eager attach skips a tab of the agent package's own
+    // origin and a marked tab: the receiver's listener of this event marks
+    // the operator's tab before this one runs, and a popup of a marked tab
+    // that its navigation target marks during the attach is detached at the
+    // attach's end (attach.js).
     c.tabs.onCreated.addListener((tab) => {
       const at = this.#r.clock.now();
       if (!tab || !isId(tab.id)) {
@@ -392,7 +392,7 @@ export class Bridge {
         return;
       }
       if (!att.attachNew) {
-        this.#r.popups.created(tab, { attached: false, held: false }, !ownOrigin(this.#ctx, tab));
+        this.#r.popups.created(tab, { attached: false, held: false });
         return;
       }
       const own = ownOrigin(this.#ctx, tab);

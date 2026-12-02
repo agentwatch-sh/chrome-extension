@@ -30,9 +30,14 @@
 // it lives, cookies.getAll({storeId: "1"}) answers its cookies; else it rejects with Chrome's
 // 'Invalid cookie store id: "1".'.
 //
-// For the opener look-up (C10, each tab's scope): Target.getTargetInfo of a
-// tab of fake.openers_ (tabId -> the opener's target id) names that opener in
-// its openerId.
+// A debugger command needs an attachment of the tab, as in Chrome: a
+// sendCommand on a tab with no debugger.attach since its last detach rejects
+// (fake.attached_; a command sent right behind the attach call counts, as
+// Chrome runs them in order; an attach that fails takes it back).
+// Target.getTargetInfo gives the tab's target info, with an openerId only for
+// a tab of fake.openers_ (tabId -> the opener's target id).
+// Page.getNavigationHistory gives fake.histories_.get(tabId), else one link
+// entry (a new tab's).
 //
 // For the worker removal of the recorded origins (C5): webNavigation.getAllFrames
 // gives fake.frames_.get(tabId) when the test set it, else the main frame of a
@@ -98,13 +103,20 @@ export function makeFakeChrome() {
     trackNewTabs: false,
     frames_: new Map(), // tabId -> the frames that webNavigation.getAllFrames gives
     openers_: new Map(), // tabId -> the openerId of its Target.getTargetInfo
+    histories_: new Map(), // tabId -> the answer of its Page.getNavigationHistory
+    attached_: new Set(), // the tabs that this extension attached
     created_: new Map(), // tabId -> windowId: the tabs of tabs.create, with trackNewTabs
     chrome: null,
   };
   const rec = (path, impl) => (...args) => {
     calls.push([path, args]);
     const f = Object.hasOwn(fake.impl, path) ? fake.impl[path] : impl;
+    const tabId = path.startsWith("debugger.") && args[0] ? args[0].tabId : undefined;
+    const had = fake.attached_.has(tabId);
+    if (path === "debugger.attach") fake.attached_.add(tabId);
+    if (path === "debugger.detach") fake.attached_.delete(tabId);
     const result = f ? f(...args) : undefined;
+    if (path === "debugger.attach" && !had) Promise.resolve(result).catch(() => fake.attached_.delete(tabId));
     if (path !== "debugger.sendCommand" || !fake.trackDebuggerCommands) return result;
     let reject;
     const detached = new Promise((res, rej) => (reject = rej));
@@ -284,11 +296,12 @@ export function makeFakeChrome() {
     },
     debugger: {
       attach: rec("debugger.attach", async ({ tabId }) => {
-        if (!fake.trackAttachments) return;
-        const t = fake.targets_.find((x) => x.tabId === tabId);
-        if (!t) throw new Error("No target with given id found");
-        if (t.attached) throw new Error("Another debugger is already attached to the tab");
-        t.attached = true;
+        if (fake.trackAttachments) {
+          const t = fake.targets_.find((x) => x.tabId === tabId);
+          if (!t) throw new Error("No target with given id found");
+          if (t.attached) throw new Error("Another debugger is already attached to the tab");
+          t.attached = true;
+        }
       }),
       detach: rec("debugger.detach", async ({ tabId }) => {
         if (!fake.trackAttachments) return;
@@ -302,15 +315,20 @@ export function makeFakeChrome() {
       }),
       getTargets: rec("debugger.getTargets", async () => fake.targets_.map((t) => ({ ...t }))),
       sendCommand: rec("debugger.sendCommand", async (target, method, params) => {
+        if (!fake.attached_.has(target.tabId)) throw new Error(`Debugger is not attached to the tab with id: ${target.tabId}.`);
         if (method === "Target.closeTarget") {
           const t = fake.targets_.find((x) => x.id === params.targetId);
           if (!t) throw new Error("No target with given id found");
           fake.closeTab(t.tabId);
           return { success: true };
         }
-        if (method === "Target.getTargetInfo" && fake.openers_.has(target.tabId)) {
+        if (method === "Page.getNavigationHistory") {
+          return structuredClone(fake.histories_.get(target.tabId) ?? { currentIndex: 0, entries: [{ id: 1, url: "", userTypedURL: "", title: "", transitionType: "link" }] });
+        }
+        if (method === "Target.getTargetInfo") {
           const t = fake.targets_.find((x) => x.tabId === target.tabId);
-          return { targetInfo: { targetId: t ? t.id : "T" + target.tabId, type: "page", openerId: fake.openers_.get(target.tabId) } };
+          const opener = fake.openers_.has(target.tabId) ? { openerId: fake.openers_.get(target.tabId) } : {};
+          return { targetInfo: { targetId: t ? t.id : "T" + target.tabId, type: "page", title: "", url: "", attached: true, canAccessOpener: false, ...opener } };
         }
         if (method === "Fetch.fulfillRequest" && fake.paused.has(params.requestId)) {
           const { tabId, url } = fake.paused.get(params.requestId);
@@ -398,6 +416,7 @@ export function makeFakeChrome() {
     if (!t) return;
     fake.tabs_ = fake.tabs_.filter((x) => x.id !== tabId);
     fake.created_.delete(tabId);
+    fake.attached_.delete(tabId);
     fake.targets_ = fake.targets_.filter((x) => x.tabId !== tabId);
     if (t.incognito === true && !fake.tabs_.some((x) => x.incognito === true)) {
       fake.cookieStores_ = fake.cookieStores_.filter((x) => x.id === "0");
