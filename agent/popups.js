@@ -94,7 +94,7 @@ export class Popups {
   #waiting = new Map(); // eager attach off: tabId -> {tab, fields, timer}
   #held = new Map(); // eager attach on: tabId -> {tab, fields, max, quiet, ending}
   #methods = new Map(); // tabId -> {url, method}: the tab's last blocked main-frame request (webRequest)
-  // A tab whose tabs.onCreated named a committed url: a copy of a tab or a
+  // A tab whose tabs.onCreated named a committed url: a clone of a tab or a
   // restore (a new popup's url is "": measured on Chromium 156).
   #copies = new Set();
 
@@ -184,9 +184,9 @@ export class Popups {
     const c = this.#r.chrome;
     const history = await call(() => c.debugger.sendCommand({ tabId }, "Page.getNavigationHistory", {})).catch(() => null);
     const entries = history && Array.isArray(history.entries) ? history.entries : [];
-    // A copy of a tab (Duplicate, a middle-click on Back, Forward or Reload, a
-    // restore) gets no navigation target but keeps its source's openerId; all
-    // its entries are reload entries (measured on Chromium 156).
+    // A clone of a tab (Duplicate, a middle-click on Back, Forward or Reload)
+    // gets no navigation target but keeps its source's openerId; all its
+    // entries are reload entries (measured on Chromium 156).
     if (entries.length > 0 && entries.every((e) => e && e.transitionType === "reload")) return null;
     const info = await call(() => c.debugger.sendCommand({ tabId }, "Target.getTargetInfo", {}));
     const id = info && info.targetInfo ? info.targetInfo.openerId : undefined;

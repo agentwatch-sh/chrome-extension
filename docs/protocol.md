@@ -2427,36 +2427,37 @@ blocked by its own list (C5; the per-scope design, sections 4 and 5).
       `page` target). While the eager attach is off, no look-up runs: such a tab has no scope, as
       before 0.3.18.
     - The look-up skips a marked tab, a tab of the map, of the orphan set or incognito, the restore
-      tab, a copy of a tab (below), and, while the eager attach is on, a tab that it did not attach
+      tab, a clone of a tab (below), and, while the eager attach is on, a tab that it did not attach
       (a tab of the receiver's own origin, a marked tab, an incognito tab, the restore tab, a tab
       whose attach Chrome refused). So the operator mark is unchanged. Measured (Chromium 156,
       browser-level CDP): the target info of a tab of Ctrl+T and of Ctrl+N names no opener (3 of 3
       each, a web page active), and that of a tab of `tabs.create` none either (the live case
       `popup_opener`).
-    - A copy of a tab gets no navigation target, and its target info names its source's opener
+    - A clone of a tab gets no navigation target, and its target info names its source's opener
       (Chromium's `WebContentsImpl::Clone()`). Chrome makes one for Duplicate
-      (`chrome.tabs.duplicate`, the tab menu), Back, Forward or Reload into a new tab (a middle-click
-      or Ctrl+click on the button), and a restore (Ctrl+Shift+T). Measured on Chromium 156: every
-      entry of a copy's `Page.getNavigationHistory` at the look-up is a `reload` entry (9 of 9
-      copies: `chrome.tabs.duplicate` of a popup of a web page and of a popup of a Ctrl+T tab, with 1
-      and 2 entries, a middle-click on Back of each, a middle-click on Forward and on Reload, and
-      Ctrl+Shift+T), and no entry of a new popup is (14 of 14: `window.open` of a URL, of `""` and of
-      `about:blank`, `noopener`, a link and a form's POST with a target, with and without a
-      navigation target, also popups whose first page committed before the look-up). Chrome's
-      `tabs.onCreated` gave every copy its source's `url`, and every popup and every tab of
-      `tabs.create`, Ctrl+T and Ctrl+N the `url` `""`. So a tab whose `tabs.onCreated` names a `url`
-      that is not `""`, or whose history has only `reload` entries, is a copy: it gets no scope, as
-      before. An empty history or a failed read of it is no sign of a copy (a copy has its source's
-      entries from its start).
+      (`chrome.tabs.duplicate`, the tab menu) and for Back, Forward or Reload into a new tab (a
+      middle-click or Ctrl+click on the button). Measured on Chromium 156: every entry of a clone's
+      `Page.getNavigationHistory` at the look-up is a `reload` entry (8 of 8 clones:
+      `chrome.tabs.duplicate` of a popup of a web page and of a popup of a Ctrl+T tab, with 1 and 2
+      entries, a middle-click on Back of each, and a middle-click on Forward and on Reload), and no
+      entry of a new popup is (14 of 14: `window.open` of a URL, of `""` and of `about:blank`,
+      `noopener`, a link and a form's POST with a target, with and without a navigation target, also
+      popups whose first page committed before the look-up). Chrome's `tabs.onCreated` gave every
+      clone its source's `url`, and every popup and every tab of `tabs.create`, Ctrl+T and Ctrl+N
+      the `url` `""`. So a tab whose `tabs.onCreated` names a `url` that is not `""`, or whose
+      history has only `reload` entries, is a clone: it gets no scope, as before. An empty history
+      or a failed read of it is no sign of a clone (a clone has its source's entries from its
+      start). A restore (Ctrl+Shift+T) is not a clone: its target info names no opener, and its
+      history also has only `reload` entries (measured).
     - When the opener has a scope, a mark, a kept entry or a membership of the orphan set, the new
       tab takes it exactly as a popup takes its `sourceTabId`'s (the map, `bridge.tabScope`, the
       key, the rules, the mark, the orphan set, the guard's `from`, the retry, and the hold of its
       `tabs.onCreated`), before its `tabs.onCreated` goes. A tab that the look-up marks gets its
       hold ended and is detached, as a popup that its navigation target marks during the attach
-      (below). No `openerId`, no tab for it, an opener of no scope, a failed read, or a look-up that
-      has not ended in `OPENER_WAIT_MS = 200` ms (also its wait for the worker's restore at a start):
-      the tab has no scope, as before, and a later answer changes nothing. So the tab's chain never
-      waits longer for it.
+      (below). No `openerId`, no tab for it, an opener of no scope, a failed `Target.getTargetInfo`
+      or `chrome.debugger.getTargets()`, or a look-up that has not ended in `OPENER_WAIT_MS = 200` ms
+      (also its wait for the worker's restore at a start): the tab has no scope, as before, and a
+      later answer changes nothing. So the tab's chain never waits longer for it.
     - The navigation target stays the first source. One that comes during the look-up adopts the
       tab, and the look-up changes nothing. One that comes after the look-up adopted the tab changes
       nothing either: the receiver sends it to the relay as Chrome sent it. The receiver makes up no

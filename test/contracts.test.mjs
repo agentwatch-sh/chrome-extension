@@ -1635,13 +1635,14 @@ test("part 1b's decisions are the contract (ab-v16.32, PR #21 questions 1 to 4):
   }
 });
 
-test("C10 states the opener look-up of a popup with no navigation target: CanSendEvents, only with the eager attach on, the copies, the first source, OPENER_WAIT_MS", () => {
+test("C10 states the opener look-up of a popup with no navigation target: CanSendEvents, only with the eager attach on, the clones, the first source, OPENER_WAIT_MS", () => {
   for (const s of [
     "Chrome sends `webNavigation.onCreatedNavigationTarget` only when the opening frame's document passes `FrameNavigationState::CanSendEvents()` (Chromium 156.0.8078.114: `chrome/browser/extensions/api/web_navigation/frame_navigation_state.cc`)",
     "Only while the eager attach is on (the relay turns it on while at least one client connection is open",
     "While the eager attach is off, no look-up runs: such a tab has no scope, as before 0.3.18.",
     "and, while the eager attach is on, a tab that it did not attach",
-    "So a tab whose `tabs.onCreated` names a `url` that is not `\"\"`, or whose history has only `reload` entries, is a copy: it gets no scope, as before.",
+    "So a tab whose `tabs.onCreated` names a `url` that is not `\"\"`, or whose history has only `reload` entries, is a clone: it gets no scope, as before.",
+    "A restore (Ctrl+Shift+T) is not a clone: its target info names no opener",
     "the new tab takes it exactly as a popup takes its `sourceTabId`'s",
     "The navigation target stays the first source.",
     "The receiver makes up no event",
@@ -1649,7 +1650,7 @@ test("C10 states the opener look-up of a popup with no navigation target: CanSen
   ]) assert.ok(says(C10, s), s);
   assert.ok(C10.includes(`\`OPENER_WAIT_MS = ${OPENER_WAIT_MS}\``), "C10 has `OPENER_WAIT_MS = 200`");
   assert.equal(OPENER_WAIT_MS, 200);
-  for (const old of ["or `NEW_TAB_WAIT_MS` late and after the opener look-up", "The limit. While the eager attach is off", "extensions/browser/api/web_navigation"]) {
+  for (const old of ["or `NEW_TAB_WAIT_MS` late and after the opener look-up", "The limit. While the eager attach is off", "extensions/browser/api/web_navigation", "is a copy: it gets no scope"]) {
     assert.ok(!says(C10, old), `gone: ${old}`);
   }
 });

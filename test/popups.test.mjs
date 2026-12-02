@@ -822,7 +822,6 @@ function lostPopup(s, { id = 9, opener = 7, openerId = "F" + opener } = {}) {
 const asked = (s, tabId) => s.f.callsTo("debugger.sendCommand").filter(([t, m]) => t.tabId === tabId && m === "Target.getTargetInfo");
 const ruled = (s, tabId) => s.f.sessionRules_.some((r) => (r.condition.tabIds ?? []).includes(tabId));
 const NEW_HISTORY = { currentIndex: 0, entries: [{ id: 1, url: "", userTypedURL: "", title: "", transitionType: "link" }] };
-// A command of the look-up answers only when the test calls answer(value).
 function slowInfo(s, slow = "Target.getTargetInfo") {
   const got = {};
   s.f.impl["debugger.sendCommand"] = (t, m) => {
