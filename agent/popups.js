@@ -43,6 +43,12 @@
 // - A popup of a marked tab (the operator's own; part 1d) is marked too. For
 //   the retry its list is its operator value: with "*" every host is covered,
 //   with a list name that list, with null none.
+// - The opener look-up (C10, each tab's scope). Chrome sends no
+//   onCreatedNavigationTarget for a tab that a document opens whose load
+//   failed or was stopped, or that a blob: document opens (CanSendEvents in
+//   chrome/browser/extensions/api/web_navigation/frame_navigation_state.cc
+//   at Chromium 156; measured). Target.getTargetInfo's openerId still names
+//   the opener's target.
 //
 // No log line holds a URL or a host.
 import { call } from "./attach.js";
@@ -53,6 +59,7 @@ export const NEW_TAB_WAIT_MS = 50;
 export const RULE_QUIET_MS = 50;
 export const RETRY_AFTER_MS = 50;
 export const RETRY_START_MS = 1000;
+export const OPENER_WAIT_MS = 200;
 export const BLOCKED = "net::ERR_BLOCKED_BY_CLIENT";
 
 const isBlank = (url) => typeof url === "string" && /^about:blank([?#]|$)/.test(url);
@@ -66,6 +73,7 @@ const isBlank = (url) => typeof url === "string" && /^about:blank([?#]|$)/.test(
 class Popup {
   scope = undefined; // undefined: not adopted yet; null: no scope (or the orphan set, or marked); else its scope
   marked = false; // a popup of a marked tab: marked too
+  byOpener = false; // the opener look-up adopted it (C10: a late navigation target changes nothing)
   ruleEnd = null; // when the rule update that put it under its list ended
   entries = null; // its list then (ANY: every host; null: no list, or the update failed)
   navStarted = false; // a main-frame navigation that is not about:blank started
@@ -86,6 +94,9 @@ export class Popups {
   #waiting = new Map(); // eager attach off: tabId -> {tab, fields, timer}
   #held = new Map(); // eager attach on: tabId -> {tab, fields, max, quiet, ending}
   #methods = new Map(); // tabId -> {url, method}: the tab's last blocked main-frame request (webRequest)
+  // A tab whose tabs.onCreated named a committed url: a clone of a tab or a
+  // restore (a new popup's url is "": measured on Chromium 156).
+  #copies = new Set();
 
   constructor(receiver) {
     this.#r = receiver;
@@ -141,6 +152,67 @@ export class Popups {
     return p.marked ? map.isMarked(p.tabId) : map.scopeOf(p.tabId) === p.scope && !map.isOrphan(p.tabId);
   }
 
+  // tabs.onCreated, before the eager attach of the tab.
+  noteCreated(tab) {
+    if (tab && Number.isInteger(tab.id) && typeof tab.url === "string" && tab.url !== "") this.#copies.add(tab.id);
+  }
+
+  byOpener(tabId) {
+    const p = this.#popups.get(tabId);
+    return p !== undefined && p.byOpener;
+  }
+
+  // ---- the opener look-up ----
+
+  // In the eager op, on its attachment (attach.js onEagerOn). Never rejects,
+  // and ends within OPENER_WAIT_MS: the tab's chain waits for it.
+  lookUp(tabId) {
+    if (!this.#mayLook(tabId)) return Promise.resolve();
+    const look = call(() => this.#openerOf(tabId)).then((opener) => (opener === null ? null : this.#r.map.whenRestored(() => opener)));
+    return this.#within(look, OPENER_WAIT_MS).then((opener) => {
+      if (opener !== null) this.#adoptBy(tabId, opener);
+    });
+  }
+
+  #mayLook(tabId) {
+    const map = this.#r.map;
+    return Number.isInteger(tabId) && !this.#popups.has(tabId) && !this.#copies.has(tabId) && !map.has(tabId) && !map.isMarked(tabId) &&
+      !map.isOrphan(tabId) && !map.isIncognito(tabId) && !map.isGone(tabId) && !this.#r.att.isRestoreTab(tabId);
+  }
+
+  async #openerOf(tabId) {
+    const c = this.#r.chrome;
+    const history = await call(() => c.debugger.sendCommand({ tabId }, "Page.getNavigationHistory", {})).catch(() => null);
+    const entries = history && Array.isArray(history.entries) ? history.entries : [];
+    // A clone of a tab (Duplicate, a middle-click on Back, Forward or Reload)
+    // gets no navigation target but keeps its source's openerId; all its
+    // entries are reload entries (measured on Chromium 156).
+    if (entries.length > 0 && entries.every((e) => e && e.transitionType === "reload")) return null;
+    const info = await call(() => c.debugger.sendCommand({ tabId }, "Target.getTargetInfo", {}));
+    const id = info && info.targetInfo ? info.targetInfo.openerId : undefined;
+    if (typeof id !== "string" || id === "") return null;
+    const targets = await call(() => c.debugger.getTargets());
+    const t = (Array.isArray(targets) ? targets : []).find((x) => x && x.id === id && x.type === "page");
+    return t && Number.isInteger(t.tabId) && t.tabId !== tabId ? t.tabId : null;
+  }
+
+  #adoptBy(tabId, opener) {
+    if (!this.#mayLook(tabId) || this.#r.map.opener(opener) === null) return;
+    this.target(tabId);
+    const p = this.#popups.get(tabId);
+    if (!p) return;
+    p.byOpener = true;
+    this.#r.opened(tabId, opener);
+  }
+
+  #within(promise, ms) {
+    let timer = null;
+    const late = new Promise((resolve) => {
+      timer = this.#clock.setTimer(() => resolve(null), ms);
+    });
+    return Promise.race([promise.then((v) => v, () => null), late]).finally(() => this.#clock.clearTimer(timer));
+  }
+
   #ruleEnded(p, ok) {
     if (this.#popups.get(p.tabId) !== p) return;
     const cur = this.#r.map.current;
@@ -155,6 +227,7 @@ export class Popups {
     const p = this.#popups.get(tabId);
     if (p) this.#clock.clearTimer(p.timer);
     this.#popups.delete(tabId);
+    this.#copies.delete(tabId);
     this.#navs.delete(tabId);
     this.#methods.delete(tabId);
     this.#dropWaiting(tabId);

@@ -1667,8 +1667,9 @@ first document request of a new tab (below).
 - So Chrome's order stays the same from the receiver to the relay. An event that Chrome fires
   before the answer to a command reaches the relay before that answer. There are two exceptions,
   both for a new tab's `tabs.onCreated` (each tab's scope, below): while the eager attach is on,
-  the receiver holds the `tabs.onCreated` of a popup whose hold is on; while it is off, the
-  receiver sends a new tab's `tabs.onCreated` after the tab's
+  the receiver holds the `tabs.onCreated` of a popup whose hold is on, and the `tabs.onCreated` of
+  a tab with no navigation target waits for its opener look-up (at most `OPENER_WAIT_MS`); while it
+  is off, the receiver sends a new tab's `tabs.onCreated` after the tab's
   `webNavigation.onCreatedNavigationTarget`, or `NEW_TAB_WAIT_MS` late when none comes. Other events
   of that tab then go before its `tabs.onCreated`.
 
@@ -2070,7 +2071,8 @@ hold it; the last bullet gives the numbers and what the relay does about it.
   `waitForDebuggerOnStart`. A second top-level navigation during the hold waits too. It continues a
   frame's document request at once (for example a frame of a page whose own request left before the
   hold was on). The event comes when the attach and the hold are on, and says
-  `"attached":true,"held":true`.
+  `"attached":true,"held":true`. For a tab with no navigation target by then, the opener look-up
+  (each tab's scope, below) runs first, in the same op of the tab's chain.
 - `held` says that the hold is on, not that it caught a request: a request that Chrome started
   before the hold was on goes to the site at once. `"attached":true,"held":false`: the hold's
   `Fetch.enable` failed, or the relay had attached the tab first. With an `error` (Chrome refused
@@ -2403,6 +2405,68 @@ blocked by its own list (C5; the per-scope design, sections 4 and 5).
     updates the rules. Measured: `sourceTabId` named the right opener in every popup of every kind,
     also behind a tab of another scope; `chrome.tabs`' `openerTabId` named the active tab instead.
     The receiver never uses `openerTabId`.
+  - A popup whose navigation target Chrome does not send: the **opener look-up** (receiver 0.3.18).
+    Chrome sends `webNavigation.onCreatedNavigationTarget` only when the opening frame's document
+    passes `FrameNavigationState::CanSendEvents()` (Chromium 156.0.8078.114:
+    `chrome/browser/extensions/api/web_navigation/frame_navigation_state.cc`): no error in its load
+    and a URL that the API reports. So no event comes for a tab that a document opens whose load
+    failed or was stopped (`window.stop()`, a cut body, the Escape key during its load:
+    `webNavigation.onErrorOccurred` with `net::ERR_ABORTED` or `net::ERR_CONTENT_LENGTH_MISMATCH`
+    comes first), for the rest of that document's life, or that a `blob:` document opens. Measured
+    on Chromium 156: 60 of 60 such popups had no event, and 0 of the 12 normal kinds lost it (also
+    `noopener`, a 302, a form's POST, a cross-site frame). Chrome's target info names the opener in
+    every trial, also when the event is lost: `Target.getTargetInfo` of the new tab gives
+    `openerId`, the opener's target id, and `chrome.debugger.getTargets()` mapped it to the
+    opener's tab in 54 of 54 (the eager attach and a hold on).
+    - Only while the eager attach is on (the relay turns it on while at least one client connection
+      is open: the hold, above; a link up closes every connection first). A new tab with no
+      navigation target by the end of its eager attach (the attach and the start of its hold) is
+      looked up in the same op of the tab's chain, on that attachment, before the op's last checks.
+      The receiver reads the tab's `Page.getNavigationHistory` and `Target.getTargetInfo` on the
+      tab's own session, and maps its `openerId` to a tab with `chrome.debugger.getTargets()` (a
+      `page` target). While the eager attach is off, no look-up runs: such a tab has no scope, as
+      before 0.3.18.
+    - The look-up skips a marked tab, a tab of the map, of the orphan set or incognito, the restore
+      tab, a clone of a tab (below), and, while the eager attach is on, a tab that it did not attach
+      (a tab of the receiver's own origin, a marked tab, an incognito tab, the restore tab, a tab
+      whose attach Chrome refused). So the operator mark is unchanged. Measured (Chromium 156,
+      browser-level CDP): the target info of a tab of Ctrl+T and of Ctrl+N names no opener (3 of 3
+      each, a web page active), and that of a tab of `tabs.create` none either (the live case
+      `popup_opener`).
+    - A clone of a tab gets no navigation target, and its target info names its source's opener
+      (Chromium's `WebContentsImpl::Clone()`). Chrome makes one for Duplicate
+      (`chrome.tabs.duplicate`, the tab menu) and for Back, Forward or Reload into a new tab (a
+      middle-click or Ctrl+click on the button). Measured on Chromium 156: every entry of a clone's
+      `Page.getNavigationHistory` at the look-up is a `reload` entry (8 of 8 clones:
+      `chrome.tabs.duplicate` of a popup of a web page and of a popup of a Ctrl+T tab, with 1 and 2
+      entries, a middle-click on Back of each, and a middle-click on Forward and on Reload), and no
+      entry of a new popup is (14 of 14: `window.open` of a URL, of `""` and of `about:blank`,
+      `noopener`, a link and a form's POST with a target, with and without a navigation target, also
+      popups whose first page committed before the look-up). Chrome's `tabs.onCreated` gave every
+      clone its source's `url`, and every popup and every tab of `tabs.create`, Ctrl+T and Ctrl+N
+      the `url` `""`. So a tab whose `tabs.onCreated` names a `url` that is not `""`, or whose
+      history has only `reload` entries, is a clone: it gets no scope, as before. An empty history
+      or a failed read of it is no sign of a clone (a clone has its source's entries from its
+      start). A restore (Ctrl+Shift+T) is not a clone: its target info names no opener, and its
+      history also has only `reload` entries (measured).
+    - When the opener has a scope, a mark, a kept entry or a membership of the orphan set, the new
+      tab takes it exactly as a popup takes its `sourceTabId`'s (the map, `bridge.tabScope`, the
+      key, the rules, the mark, the orphan set, the guard's `from`, the retry, and the hold of its
+      `tabs.onCreated`), before its `tabs.onCreated` goes. A tab that the look-up marks gets its
+      hold ended and is detached, as a popup that its navigation target marks during the attach
+      (below). No `openerId`, no tab for it, an opener of no scope, a failed `Target.getTargetInfo`
+      or `chrome.debugger.getTargets()`, or a look-up that has not ended in `OPENER_WAIT_MS = 200` ms
+      (also its wait for the worker's restore at a start): the tab has no scope, as before, and a
+      later answer changes nothing. So the tab's chain never waits longer for it.
+    - The navigation target stays the first source. One that comes during the look-up adopts the
+      tab, and the look-up changes nothing. One that comes after the look-up adopted the tab changes
+      nothing either: the receiver sends it to the relay as Chrome sent it. The receiver makes up no
+      event: the relay gets the tab's scope from `bridge.tabScope`, and its owner from the tab's
+      own `Target.getTargetInfo` (C11), with or without a navigation target.
+    - Measured (the live case `popup_opener`, Chromium 156, a page whose load `window.stop()`
+      ended): with the eager attach on, 10 of 10 popups had no navigation target, got
+      `bridge.tabScope` before `tabs.onCreated`, had no `blocked` notice and loaded after the
+      release; with it off, 10 of 10 had no scope and their first request was blocked.
   - `tabs.onReplaced`: the added tab takes the removed tab's scope.
   - Every other tab has no scope: the restore tab, the tab that C5's closing rule opens (and every
     `about:blank` tab of the window rule, removals and the last window, below), a tab from before
@@ -2438,10 +2502,10 @@ blocked by its own list (C5; the per-scope design, sections 4 and 5).
       created" holds also if it did. The added tab of a `tabs.onReplaced` takes only the removed
       tab's scope or mark: a mark that its own `tabs.onCreated` gave it goes first (review-22
       note 3).
-    - A popup whose eager attach began before its navigation target marked it: when the attach and
-      the hold are on, the receiver ends the hold (the held requests continue), detaches the tab,
-      and its `tabs.onCreated` says `"attached":false,"held":false`. So a marked tab is never a
-      bridge tab.
+    - A popup whose eager attach began before its navigation target (or its opener look-up, above)
+      marked it: when the attach and the hold are on, the receiver ends the hold (the held requests
+      continue), detaches the tab, and its `tabs.onCreated` says `"attached":false,"held":false`. So
+      a marked tab is never a bridge tab.
     - The marks live in memory only, as the orphan set does: the copy holds no mark. The kept
       entries keep the mark of a tab that closed or was replaced for `TOMBSTONE_MS` (a popup of a
       marked tab that closed a moment before is marked).
@@ -2566,7 +2630,9 @@ blocked by its own list (C5; the per-scope design, sections 4 and 5).
   popup's `tabs.onCreated`: `webNavigation.onCreatedNavigationTarget` comes 0 to 1 ms after Chrome
   creates the tab, before the eager attach ends; while the eager attach is off, the receiver sends
   a new tab's `tabs.onCreated` after that event, or after `NEW_TAB_WAIT_MS` when none comes (a tab
-  that no page opened). Measured with the write of the copy in place (part 1b's live test, Chromium
+  that no page opened). A popup that the opener look-up adopts (while the eager attach is on) gets
+  its `bridge.tabScope` before its `tabs.onCreated` too. Measured with the write of the copy in
+  place (part 1b's live test, Chromium
   156, 500 popups of every kind, the eager attach off, on, and on with one window per page): the
   event reached the daemon 2 to 45 ms (median 7) after Chrome's `timeStamp` of the navigation
   target, and before the popup's `tabs.onCreated` in 500 of 500. For a replaced tab it comes right

@@ -707,7 +707,10 @@ test("the eager attach: one op of the tab's chain attaches the new tab and start
   ]);
   assert.equal(s.att.isBridgeTab(9), false, "a bridge tab only once its hold is on");
   await flush();
-  assert.equal(callsSince(s.f, mark).length, 3);
+  assert.deepEqual(callsSince(s.f, mark).slice(3), [
+    ["debugger.sendCommand", [{ tabId: 9 }, "Page.getNavigationHistory", {}]],
+    ["debugger.sendCommand", [{ tabId: 9 }, "Target.getTargetInfo", {}]],
+  ]);
   assert.deepEqual(s.evs().slice(before), [{ t: "ev", ch: "bridge", ev: "tabs.onCreated", tab: POPUP, attached: true, held: true }]);
   assert.equal(s.att.isBridgeTab(9), true);
   assert.equal(holdTimers(s).length, 1);
@@ -719,7 +722,7 @@ test("the eager attach: off, a tab of the agent's own origin, Chrome's refusal, 
     ["off", { off: true }, { attached: false, held: false }, []],
     ["own origin", { tab: { ...POPUP, pendingUrl: own } }, { attached: false, held: false }, []],
     ["Chrome refuses the attach", { attach: "Cannot access a chrome:// URL" }, { attached: false, held: false, error: "Cannot access a chrome:// URL" }, ["debugger.attach", "debugger.sendCommand", "debugger.getTargets"]],
-    ["Fetch.enable fails", { fetch: "No tab with given id 9." }, { attached: true, held: false }, ["debugger.attach", "debugger.sendCommand", "debugger.getTargets"]],
+    ["Fetch.enable fails", { fetch: "No tab with given id 9." }, { attached: true, held: false }, ["debugger.attach", "debugger.sendCommand", "debugger.getTargets", "debugger.sendCommand", "debugger.sendCommand"]],
   ];
   for (const [name, c, want, calls] of cases) {
     const s = await setup();

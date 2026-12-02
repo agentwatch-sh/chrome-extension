@@ -11,7 +11,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { CHANNELS, MAX_TO_DAEMON, PART_BYTES, ChannelJoiner, splitParts } from "../agent/wire.js";
-import { NEW_TAB_WAIT_MS, RETRY_AFTER_MS, RETRY_START_MS, RULE_QUIET_MS } from "../agent/popups.js";
+import { NEW_TAB_WAIT_MS, OPENER_WAIT_MS, RETRY_AFTER_MS, RETRY_START_MS, RULE_QUIET_MS } from "../agent/popups.js";
 import { normalizeEntry } from "../shared/domains.js";
 
 const read = (p) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
@@ -1631,6 +1631,26 @@ test("part 1b's decisions are the contract (ab-v16.32, PR #21 questions 1 to 4):
   // The agent package has the permission that C10 names, and the old wordings are gone.
   assert.ok(JSON.parse(read("agent/manifest.json")).permissions.includes("webRequest"));
   for (const old of ["A POST is not sent again", "The packed agent has no `webRequest`", "a POST that Chrome does not send again", "Part 1b's live test measures the delay", "or 50 ms late when none comes"]) {
+    assert.ok(!says(C10, old), `gone: ${old}`);
+  }
+});
+
+test("C10 states the opener look-up of a popup with no navigation target: CanSendEvents, only with the eager attach on, the clones, the first source, OPENER_WAIT_MS", () => {
+  for (const s of [
+    "Chrome sends `webNavigation.onCreatedNavigationTarget` only when the opening frame's document passes `FrameNavigationState::CanSendEvents()` (Chromium 156.0.8078.114: `chrome/browser/extensions/api/web_navigation/frame_navigation_state.cc`)",
+    "Only while the eager attach is on (the relay turns it on while at least one client connection is open",
+    "While the eager attach is off, no look-up runs: such a tab has no scope, as before 0.3.18.",
+    "and, while the eager attach is on, a tab that it did not attach",
+    "So a tab whose `tabs.onCreated` names a `url` that is not `\"\"`, or whose history has only `reload` entries, is a clone: it gets no scope, as before.",
+    "A restore (Ctrl+Shift+T) is not a clone: its target info names no opener",
+    "the new tab takes it exactly as a popup takes its `sourceTabId`'s",
+    "The navigation target stays the first source.",
+    "The receiver makes up no event",
+    "the receiver holds the `tabs.onCreated` of a popup whose hold is on, and the `tabs.onCreated` of a tab with no navigation target waits for its opener look-up (at most `OPENER_WAIT_MS`)",
+  ]) assert.ok(says(C10, s), s);
+  assert.ok(C10.includes(`\`OPENER_WAIT_MS = ${OPENER_WAIT_MS}\``), "C10 has `OPENER_WAIT_MS = 200`");
+  assert.equal(OPENER_WAIT_MS, 200);
+  for (const old of ["or `NEW_TAB_WAIT_MS` late and after the opener look-up", "The limit. While the eager attach is off", "extensions/browser/api/web_navigation", "is a copy: it gets no scope"]) {
     assert.ok(!says(C10, old), `gone: ${old}`);
   }
 });

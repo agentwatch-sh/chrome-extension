@@ -848,6 +848,93 @@ class Live:
                    r["attached"] is False and r["held"] is False and r["loaded"] for r in off),
                    "bridge tabs.onCreated events", event_to_req_ms=[r["event_to_req_ms"] for r in off])
 
+    def popup_opener(self) -> None:
+        """C10, the opener look-up (receiver 0.3.18): Chrome sends no webNavigation.onCreatedNavigationTarget
+        for a tab that a page opens whose load window.stop() ended. While the eager attach is on, each such
+        popup takes the opener's scope from Chrome's target info before its tabs.onCreated; while it is off,
+        no look-up runs and the popup has no scope. chrome.debugger answers Target.getTargetInfo of its own
+        target only ("Not allowed" for another target's), so the case cannot read a marked tab's."""
+        n = int(os.environ.get("OPENER_TRIALS", "5"))
+        base = sorted(set(self.ctl(op="daemon_state")["allow"]))
+        self.allow(base + ["opener.localhost"])
+        m0 = self.ctl.mark()
+        opener = self.new_tab(self.site("opener", "/stopped"))
+        loaded = self.ctl.wait(m0, 10, kind="page", page_kind="page-load", page="/stopped")
+        stopped = self.ctl.wait(m0, 10, kind="bridge-ev", ev="webNavigation.onErrorOccurred", tab=opener) or {}
+        time.sleep(0.5)
+        own = ((self.cdp(opener, "Target.getTargetInfo").get("data") or {}).get("targetInfo") or {}).get("targetId")
+
+        def info(tab: int | None) -> dict:
+            attach = self.bridge("debugger.attach", tab)
+            if not attach.get("ok"):
+                return {"ok": False, "error": attach.get("error")}
+            res = self.cdp(tab, "Target.getTargetInfo")
+            ti = (res.get("data") or {}).get("targetInfo") or {}
+            return {"ok": res.get("ok"), "error": res.get("error"), "has_opener": "openerId" in ti, "opener_is_opener": ti.get("openerId") == own}
+
+        rows = []
+        for eager in (True, False):
+            self.bridge("bridge.attachNew", eager)
+            for i in range(n):
+                name = "opened-%s-%d" % ("on" if eager else "off", i)
+                m = self.ctl.mark()
+                self.cdp(opener, "Runtime.evaluate", {"expression": "void window.open('/p/%s')" % name, "userGesture": True})
+                ev = self.ctl.wait(m, 10, kind="bridge-ev", ev="tabs.onCreated") or {}
+                tab = ev.get("tab")
+                if eager and tab is not None:
+                    self.bridge("bridge.release", tab)
+                page = self.ctl.wait(m, 5, kind="page", page_kind="page-load", page="/p/" + name)
+                time.sleep(0.5)
+                evs = [e for e in self.ctl.events(m) if e.get("tab") == tab]
+                order = [e["ev"] for e in evs if e["kind"] == "bridge-ev"
+                         and e["ev"] in ("bridge.tabScope", "tabs.onCreated", "webNavigation.onCreatedNavigationTarget")]
+                scope = next((e.get("scope") for e in self.bridge("bridge.tabScopes").get("data") or [] if e.get("tabId") == tab), None)
+                rows.append({"eager": eager, "tab": tab, "order": order, "scope": scope, "attached": ev.get("attached"),
+                             "held": ev.get("held"), "loaded": bool(page), "blocked": any(e["kind"] == "blocked" for e in evs),
+                             "info": info(tab)})
+                self.close_tab(tab)
+                time.sleep(0.3)
+        others = {}
+        for keys in ("ctrl+t", "ctrl+n"):
+            m = self.ctl.mark()
+            self.agent.key(keys)
+            ev = self.ctl.wait(m, 10, kind="bridge-ev", ev="tabs.onCreated") or {}
+            time.sleep(1.0)
+            others[keys] = {"tab": ev.get("tab"), **info(ev.get("tab"))}
+            self.agent.key("ctrl+w")
+            time.sleep(0.5)
+        made = (self.bridge("tabs.create", {"url": "about:blank", "active": True}, SCOPE).get("data") or {}).get("id")
+        others["tabs.create"] = {"tab": made, **info(made)}
+        self.close_tab(made)
+        self.bridge("bridge.attachNew", False)
+        self.close_tab(opener)
+        self.allow(base)
+        with open(os.path.join(self.run, "popup-opener.json"), "w", encoding="utf-8") as f:
+            json.dump({"stopped": stopped.get("error"), "rows": rows, "others": others}, f, indent=1)
+
+        on = [r for r in rows if r["eager"]]
+        off = [r for r in rows if not r["eager"]]
+        self.r.add("the opener page's load: window.stop() ended it (a main-frame webNavigation.onErrorOccurred)",
+                   bool(loaded) and bool(stopped.get("error")), "page log; bridge webNavigation.onErrorOccurred", error=stopped.get("error"))
+        self.r.add("the eager attach on: a popup of that page gets no navigation target and takes the opener's scope before its "
+                   "tabs.onCreated (the opener look-up); it is attached and held, it is not blocked, and its page loads after the release",
+                   bool(on) and all(r["order"] == ["bridge.tabScope", "tabs.onCreated"] and r["scope"] == SCOPE and r["attached"] is True
+                                    and r["held"] is True and r["loaded"] and not r["blocked"] for r in on),
+                   "bridge events of the popup in order; bridge.tabScopes; blocked notices; page log",
+                   order=[r["order"] for r in on], scope=[r["scope"] for r in on], loaded=[r["loaded"] for r in on],
+                   blocked=[r["blocked"] for r in on])
+        self.r.add("the eager attach off: no look-up; a popup of that page gets no navigation target and no scope, as before 0.3.18, "
+                   "and its first request is blocked", bool(off) and all(r["order"] == ["tabs.onCreated"] and r["scope"] is None
+                                                                       and r["blocked"] and not r["loaded"] for r in off),
+                   "bridge events of the popup in order; bridge.tabScopes; blocked notices; page log",
+                   order=[r["order"] for r in off], scope=[r["scope"] for r in off], blocked=[r["blocked"] for r in off],
+                   loaded=[r["loaded"] for r in off])
+        self.r.add("Chrome's target info names the opener of each popup and no opener of a tab of tabs.create; the bridge refuses the "
+                   "operator's tabs of Ctrl+T and Ctrl+N (marked)", all(r["info"].get("opener_is_opener") for r in rows)
+                   and others["tabs.create"].get("ok") is True and others["tabs.create"].get("has_opener") is False
+                   and all(others[k].get("error") == "not an agent tab" for k in ("ctrl+t", "ctrl+n")),
+                   "Target.getTargetInfo on each tab's own session", popups=[r["info"] for r in rows], others=others)
+
     def hold_import(self) -> None:
         """The eager attach never attaches the import's restore tab (C10)."""
         self.bridge("bridge.attachNew", True)
@@ -1020,7 +1107,7 @@ class Live:
 
 CASES = ["link", "stub_refusals", "static_block", "agent_old_state", "operator_list", "add_box", "operator_setup", "popup_before_login",
          "box_login", "keep_before", "send_s1", "keep_after", "nav_cases", "allowlist_change", "service_worker", "sw_removed", "big30", "big33",
-         "bridge_info", "nav_header", "frame_rule", "hold", "hold_import", "act"]
+         "bridge_info", "nav_header", "frame_rule", "hold", "hold_import", "popup_opener", "act"]
 
 
 def main() -> int:

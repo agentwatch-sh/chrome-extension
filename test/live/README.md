@@ -31,6 +31,8 @@ names and counts, and the server compares the two sides in memory.
   displays from `LIVE_DISPLAY` (default 90) to 189, never a reserved one (see "Two rules").
 - `HOLD_TRIALS` (default 10): the trials of each kind of new tab in the case
   `hold`.
+- `OPENER_TRIALS` (default 5): the popups of the case `popup_opener` for each state of the eager
+  attach.
 
 ## Two rules: no orphans, one harness at a time
 
@@ -212,6 +214,48 @@ the rules (ids 10 to 15): 3 of 11 reached it (the site's own fetch and WebSocket
 again. A run of every case before it (the same branch, `run.sh` in `all` mode): 75 checks, 74 passed; the one
 failure is the accepted partitioned-cookie check (below), and the case `act` stopped at a fault of its own first
 version, which the run above fixed.
+
+## The opener look-up: the case `popup_opener`
+
+The case `popup_opener` (C10, the opener look-up; receiver 0.3.18) adds `opener.localhost` to the
+lists and opens a tab of scope `live` at `www.opener.localhost/stopped`: a page whose own load
+`window.stop()` ends while an image (`/slow`) still loads. Chrome then sends no
+`webNavigation.onCreatedNavigationTarget` for a tab that the page opens. The page opens
+`OPENER_TRIALS` popups by `window.open`, with the eager attach on, then off. The case checks:
+
+- the opener's load ended with a main-frame `webNavigation.onErrorOccurred`;
+- with the eager attach on, each popup gets no navigation target, its `bridge.tabScope` comes
+  before its `tabs.onCreated` (the scope `live` in `bridge.tabScopes`), it is attached and held, no
+  `blocked` notice names it, and its page loads after `bridge.release`;
+- with the eager attach off, no look-up runs: each popup gets no navigation target and no scope,
+  as before 0.3.18, and a `blocked` notice names its first request;
+- each popup's own `Target.getTargetInfo` names the opener's target, the target info of a tab of
+  `tabs.create` names no opener, and the bridge refuses (`not an agent tab`) the operator's marked
+  tabs of Ctrl+T and Ctrl+N. `chrome.debugger` answers `Target.getTargetInfo` for its own target
+  only ("Not allowed" with another target's `targetId`), so the case cannot read a marked tab's
+  target info.
+
+`<run>/popup-opener.json` holds the rows.
+
+Run of 2026-12-01 on the Linux server, Chromium 156.0.8078.114, receiver 0.3.18 (unpacked `agent/`),
+`OPENER_TRIALS=10`, `run.sh up`, `run.sh test <run> link popup_opener`, `run.sh down`
+(`LIVE_DISPLAY=150`, under the shared heavy lock): **7 checks, 6 passed**. The four checks of
+`popup_opener` passed: with the eager attach on, 10 of 10 popups had no navigation target, got
+`bridge.tabScope` before `tabs.onCreated` in scope `live`, were attached and held, had no `blocked`
+notice and loaded after the release; with it off, 10 of 10 had no scope and a `blocked` notice.
+Each popup's target info named the opener; the tab of `tabs.create` had no `openerId`. The one
+failure is the `link` case's hello check (the feature `blanket` since 0.3.16, above). A run just
+before it (5 trials, a receiver that took an empty history for a copy's) adopted 4 of 5 with the
+eager attach on; the fifth got no scope.
+
+The target info of the operator's tabs and of copies of tabs, measured outside this harness
+(browser-level CDP and a small extension that attaches and holds each new tab as the receiver does,
+Chromium 156.0.8078.114 on a private Xvfb display, keys and clicks by xdotool): a tab of Ctrl+T and
+a tab of Ctrl+N had no `openerId` (3 of 3 each, a local web page active), while a popup of
+`window.open` named that page, also with `noopener` (3 of 3 each). A copy of a tab
+(`chrome.tabs.duplicate`, a middle-click on Back, Forward or Reload) named its source's opener, and
+every entry of its history was a `reload` entry (9 of 9, with Ctrl+Shift+T); no history entry of
+14 popups of 7 kinds was. C10 gives the rows.
 
 ## Run it with Google Chrome 157
 

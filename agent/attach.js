@@ -51,6 +51,9 @@ export class Attachments {
   // closes that have not answered, also after their limit (removals.js; set
   // by receiver.js). A reset's detach of the tab waits for them (C10).
   closeCommands = () => [];
+  // The opener look-up (popups.js; receiver.js sets it). It runs before the
+  // eager op's last checks, so a tab that it marks is detached there.
+  onEagerOn = () => Promise.resolve();
 
   constructor(chrome) {
     this.#chrome = chrome;
@@ -155,11 +158,11 @@ export class Attachments {
   // bridge never attaches (a page of the agent package's own origin, a
   // marked tab). It is read again when the attach and the hold are on: a tab
   // that became such a tab meanwhile (a popup of a marked tab, whose
-  // navigation target came during the attach) gets its hold ended and its
-  // attachment detached, and is no bridge tab. A tab whose attachment Chrome
-  // ends during the op (the tab closed) is no bridge tab either. Gives the
-  // fields of the tabs.onCreated event: attached, held, and error when
-  // Chrome refused the attach.
+  // navigation target came during the attach, or whose opener look-up ran
+  // in the op) gets its hold ended and its attachment detached, and is no
+  // bridge tab. A tab whose attachment Chrome ends during the op (the tab
+  // closed) is no bridge tab either. Gives the fields of the tabs.onCreated
+  // event: attached, held, and error when Chrome refused the attach.
   attachNewTab(tabId, skip = () => false) {
     const no = { attached: false, held: false };
     const skipped = typeof skip === "function" ? skip : () => skip;
@@ -180,6 +183,7 @@ export class Attachments {
         }
         if (!this.#gone.has(tabId)) this.#live.add(tabId);
         const held = await holding;
+        if (!this.#gone.has(tabId)) await call(() => this.onEagerOn(tabId)).catch(() => {});
         if (this.#gone.has(tabId)) {
           this.holds.drop(tabId);
           return no;
