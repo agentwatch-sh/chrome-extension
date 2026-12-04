@@ -274,13 +274,32 @@ test("the hold: a popup's tabs.onCreated waits until its first document request 
 
 test("the hold: a request that the hold paused before the event's hold began ends it at once", async () => {
   const s = await popupSetup({ eager: true });
-  let enabled;
-  s.f.impl["debugger.sendCommand"] = (t, m) => (m === "Fetch.enable" ? new Promise((r) => (enabled = r)) : Promise.resolve({}));
+  const waiting = [];
+  s.f.impl["debugger.sendCommand"] = (t, m) => (m === "Fetch.enable" ? new Promise((r) => waiting.push(r)) : Promise.resolve({}));
   const before = s.evs().length;
   openPopup(s);
   await flush();
   s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", paused("h1"));
-  enabled({});
+  waiting.splice(0).forEach((r) => r({}));
+  await flush();
+  assert.equal(created(s, 9, before).length, 1);
+});
+
+test("the hold: a popup's held request that is no document request of its top frame (a worker's, an image's, a frame's) does not end it; its document request does", async () => {
+  const s = await popupSetup({ eager: true });
+  s.f.openers_.set(9, "F7");
+  const before = s.evs().length;
+  openPopup(s);
+  // Before the eager attach ends: the hold's count of document requests decides at its end too.
+  s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", { ...paused("w1"), request: { url: "https://a.example/w.js", method: "GET" }, resourceType: "Other" });
+  await flush();
+  for (const [id, frameId, resourceType] of [["i2", "F9", "Image"], ["f3", "F-child", "Document"]]) {
+    s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", { ...paused(id), frameId, resourceType });
+  }
+  await flush();
+  assert.deepEqual(created(s, 9, before), [], "its tabs.onCreated is still held");
+  assert.ok(!s.f.callsTo("debugger.sendCommand").some(([t, m]) => t.tabId === 9 && m === "Fetch.continueRequest"), "a popup's hold keeps each one");
+  s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", paused("d4"));
   await flush();
   assert.equal(created(s, 9, before).length, 1);
 });
@@ -819,7 +838,8 @@ function lostPopup(s, { id = 9, opener = 7, openerId = "F" + opener } = {}) {
   return openPopup(s, { id, source: opener, opener: 3, navTarget: false });
 }
 
-const asked = (s, tabId) => s.f.callsTo("debugger.sendCommand").filter(([t, m]) => t.tabId === tabId && m === "Target.getTargetInfo");
+// The look-up's reads of the tab's target info: the eager attach's first read is the hold's (C10).
+const asked = (s, tabId) => s.f.callsTo("debugger.sendCommand").filter(([t, m]) => t.tabId === tabId && m === "Target.getTargetInfo").slice(1);
 const ruled = (s, tabId) => s.f.sessionRules_.some((r) => (r.condition.tabIds ?? []).includes(tabId));
 const NEW_HISTORY = { currentIndex: 0, entries: [{ id: 1, url: "", userTypedURL: "", title: "", transitionType: "link" }] };
 function slowInfo(s, slow = "Target.getTargetInfo") {
@@ -874,7 +894,11 @@ test("the opener look-up: a tab of a marked opener is marked (no scope, no key, 
   assert.equal(s.r.map.isMarked(20), true);
   const before = s.evs().length;
   lostPopup(s, { opener: 20 });
+  // Its target info names an opener: a popup's hold, whose requests continue when the eager op leaves the tab.
+  s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", { ...paused("w1"), resourceType: "Other" });
   await flush();
+  assert.deepEqual(s.f.callsTo("debugger.sendCommand").filter(([t, m]) => t.tabId === 9 && /^Fetch\.(continue|fail)Request$/.test(m)),
+    [[{ tabId: 9 }, "Fetch.continueRequest", { requestId: "w1" }]]);
   assert.equal(s.r.map.isMarked(9), true);
   assert.equal(s.r.map.has(9), false);
   assert.equal(Object.hasOwn(s.f.storage_.session, "tab:9"), false);

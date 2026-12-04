@@ -678,6 +678,47 @@ awLog('page-load', {});
 setTimeout(() => window.stop(), 300);
 </script></head><body><h1>stopped __HOST__</h1><img src="/slow" width="1" height="1"></body></html>"""
 
+# C10's hold of a popup: the opener makes popups of each kind; each marker path names its trial and its
+# kind (/m/<trial>/<what>), since the request log keeps no query value. The opener's script writes into a
+# popup that it can reach (its about:blank, before the popup's own document): a beacon, a fetch and an image
+# (the opener's session sends them), a frame, an inner script's beacon and a dedicated worker (the popup's
+# session sends them).
+POPUP_OPENER_HTML = r"""<!doctype html><html><head><meta charset="utf-8"><title>popup opener</title><script>__COMMON__
+awLog('page-load', {});
+</script></head><body><h1>popup opener</h1><a id="lnk" target="_blank">link</a><script>
+const mark = (id, what) => location.origin + '/m/' + id + '/' + what;
+function scriptInto(w, id) {
+  const out = [];
+  const step = (name, fn) => { try { fn(); out.push(name); } catch (e) { out.push(name + '-error'); } };
+  step('beacon', () => w.navigator.sendBeacon(mark(id, 'opener-beacon'), 'v'));
+  step('fetch', () => { w.fetch(mark(id, 'opener-fetch'), {method: 'POST', body: 'v', keepalive: true}).catch(() => {}); });
+  step('img', () => { const i = new w.Image(); i.src = mark(id, 'opener-img'); });
+  step('frame', () => { const f = w.document.createElement('iframe'); f.src = mark(id, 'frame'); (w.document.body || w.document.documentElement).appendChild(f); });
+  step('inner', () => { const s = w.document.createElement('script'); s.textContent = 'navigator.sendBeacon(' + JSON.stringify(mark(id, 'inner-beacon')) + ", 'v')"; (w.document.head || w.document.documentElement).appendChild(s); });
+  step('worker', () => { new w.Worker(mark(id, 'worker')); });
+  return out.join(',');
+}
+window.run = (kind, id, other) => {
+  const popup = '/pp/' + id;
+  const open = (url, features) => { const w = window.open(url, '_blank', features); return w ? scriptInto(w, id) : 'blocked'; };
+  if (kind === 'popup') return open(popup, 'width=400,height=300');
+  if (kind === 'tab') return open(popup);
+  if (kind === 'blank') return open('', 'width=400,height=300');
+  if (kind === 'other-site') return open(other + popup, 'width=400,height=300');
+  if (kind === 'noopener') return String(window.open(popup, '_blank', 'noopener'));
+  if (kind === 'link') { const a = document.getElementById('lnk'); a.href = popup; a.click(); return 'clicked'; }
+  return 'unknown kind';
+};
+</script></body></html>"""
+
+# The popup's own document: a beacon, a fetch and an image from its first script.
+POPUP_PAGE_HTML = r"""<!doctype html><html><head><meta charset="utf-8"><title>popup</title><script>
+const base = location.pathname.replace(/^\/pp\//, '/m/') + '/';
+navigator.sendBeacon(base + 'doc-beacon', 'v');
+fetch(base + 'doc-fetch', {method: 'POST', body: 'v', keepalive: true}).catch(() => {});
+new Image().src = base + 'doc-img';
+</script></head><body>popup</body></html>"""
+
 SW_PAGE_HTML = r"""<!doctype html><html><head><meta charset="utf-8"><title>sw</title><script>__COMMON__
 (async () => {
   await navigator.serviceWorker.register('/sw.js', {scope: '/'});
@@ -1036,6 +1077,12 @@ def make_handler(world: World) -> type:
                 return self._send(200, PNG, "image/png")
             if p == "/stopped":
                 return self._send(200, common(STOPPED_HTML).replace("__HOST__", host))
+            if p == "/popup-opener":
+                return self._send(200, common(POPUP_OPENER_HTML))
+            if p.startswith("/pp/"):
+                return self._send(200, POPUP_PAGE_HTML)
+            if p.startswith("/m/"):  # a marker: the request log is the record
+                return self._send(200, b"", "text/javascript")
             if p == "/slow":
                 time.sleep(10)
                 try:

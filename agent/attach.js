@@ -197,7 +197,7 @@ export class Attachments {
         if (skipped()) {
           // The tab got the mark while the attach ran: no client takes its
           // held requests (they continue), and it is detached.
-          await this.holds.release(tabId, false);
+          await this.holds.release(tabId, "let");
           await this.#detachNow(tabId).catch(() => {});
           return no;
         }
@@ -225,7 +225,7 @@ export class Attachments {
       this.#tabs.delete(tabId);
       // The floor holds the tab again before its debugger goes: Chrome lets a paused request go at the detach.
       await call(() => this.onUnguard([tabId])).catch(() => {});
-      await this.holds.release(tabId, false); // the relay takes no request of a tab that it detaches
+      await this.holds.release(tabId, "gone"); // the relay takes no request of a tab that it detaches
       await this.#detachNow(tabId);
       return null;
     });

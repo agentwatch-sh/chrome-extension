@@ -33,6 +33,7 @@ names and counts, and the server compares the two sides in memory.
   `hold`.
 - `OPENER_TRIALS` (default 5): the popups of the case `popup_opener` for each state of the eager
   attach.
+- `POPUP_TRIALS` (default 3): the popups of each kind in the case `popup_hold`.
 
 ## Two rules: no orphans, one harness at a time
 
@@ -256,6 +257,40 @@ a tab of Ctrl+N had no `openerId` (3 of 3 each, a local web page active), while 
 (`chrome.tabs.duplicate`, a middle-click on Back, Forward or Reload) named its source's opener, and
 every entry of its history was a `reload` entry (9 of 9, with Ctrl+Shift+T); no history entry of
 14 popups of 7 kinds was. C10 gives the rows.
+
+## The hold of a popup: the case `popup_hold`
+
+The case `popup_hold` (C10, the hold of a new tab; receiver 0.3.19) adds `s1.localhost` and
+`s2.localhost` to the lists and opens `www.s1.localhost/popup-opener`, whose script opens popups of
+the kinds of the spike of 2026-12-04: `window.open` as a popup and as a tab, `window.open("")`, a
+popup of `www.s2.localhost`, each with the opener's script into its `about:blank` (a beacon, a fetch,
+an image, a frame, an inline script's beacon, a dedicated worker), then `noopener` and a
+`target=_blank` link. The popup's own page sends a beacon, a fetch and an image. Each request's path
+names its trial and its kind (`/m/<trial>/<what>`). As agent-browser's guard does, the opener's own
+session holds `Fetch` for every type; the driver continues its paused requests after the popup's
+release. The case checks:
+
+- each popup that its opener can reach is attached and held, and each of its requests reaches the
+  site only after `bridge.release`; no hold event reaches the relay;
+- each `noopener` popup and popup of a link is attached, and its page loads (the details count the
+  requests that left before the hold was on);
+- a popup with no release (`HOLD_MAX_MS`) and a popup that the driver detaches before the release:
+  no request of the popup's own session reaches the site.
+
+`<run>/popup-hold.json` holds the rows. The case `hold` checks too that `HOLD_MAX_MS` fails a
+`window.open` popup's held request, and lets a tab with no opener load.
+
+Run of 2026-12-04 on the Linux server, Chromium 156.0.8078.129, the unpacked `agent/` of the branch
+(receiver 0.3.19 before its version raise), `HOLD_TRIALS=5 POPUP_TRIALS=3`, `run.sh up`, `run.sh test
+<run> link agent_old_state hold popup_hold popup_opener`, `run.sh down` (`LIVE_DISPLAY=150`, under the
+shared heavy lock): **21 checks, 20 passed**. The one failure is the `link` case's hello check (the
+feature `blanket`, above). `popup_hold`: 12 of 12 popups that the opener can reach had every request
+held, 59 of 59 of the popup's session and 39 of 39 of the opener's (the popup's document 5 to 8 ms
+after the release); 24 of 24 requests of 6 `noopener` and link popups came after the release (DNR
+blocked each first request, and the retry's reload was held); with no release and with a detach (2
+each), no request of the popup's session reached the site, and the main frame ended with
+`net::ERR_ABORTED`. `hold`: 5 of 5 `window.open` popups with no release never reached the site, and
+2 of 2 blank tabs with no release loaded 4998 and 5006 ms after `tabs.onCreated`.
 
 ## Run it with Google Chrome 157
 

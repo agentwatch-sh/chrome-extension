@@ -272,7 +272,8 @@ and no prompt showed.
   relay asks for it,
   the bridge attaches each new tab at once and holds its first document
   request until the relay's client is ready, as Chrome's own
-  `waitForDebuggerOnStart` does. Chrome starts the first request of some new
+  `waitForDebuggerOnStart` does. A popup's hold keeps every request of
+  every type, and fails them when no release comes. Chrome starts the first request of some new
   tabs before the hold is on (measured; see contract C10). At each link
   change the bridge detaches every tab that it attached.
 
