@@ -1119,6 +1119,20 @@ test("a popup by its target info: an openerFrameId alone (Chrome clears openerId
   }
 });
 
+test("a tab with no opener that counts as a popup by an early subresource (a tab of tabs.create with a URL) loads as before once the relay releases it", async () => {
+  const s = await setup();
+  const got = await slowInfoTab(s);
+  const early = [paused("i1", "https://c.example/img", "F9", "Image")];
+  for (const p of early) s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", p);
+  got.info(NO_OPENER);
+  await flush();
+  const later = [paused("s2", "https://c.example/app.js", "F9", "Script")];
+  for (const p of later) s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", p);
+  const rel = s.f.calls.length;
+  await s.answer({ t: "req", id: "rel", op: "bridge.release", args: [9] });
+  assert.deepEqual(cmds(s.f, rel), [...continues([...early, ...later]), ["Fetch.disable", undefined]]);
+});
+
 test("the narrowing never replaces a client's Fetch and never turns Fetch on after a release began", async () => {
   const cases = ["a client's Fetch.enable that answered", "a client's Fetch.enable in flight", "a release that runs"];
   for (const name of cases) {
