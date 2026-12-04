@@ -2059,8 +2059,10 @@ hold it; the last bullet gives the numbers and what the relay does about it.
   and it goes off at each link change. The relay turns it on while at least one client connection is
   open (C11). The relay sends `bridge.attachNew` with `[false]` when it stops. When a relay restarts
   with no link change, the flag may still be on and the receiver does nothing about it: it keeps
-  attaching and holding new tabs, and each hold ends by itself after `HOLD_MAX_MS`, so no tab waits
-  for ever. Only a `bridge.attachNew` op or a link change sets the flag. So stage 4 restarts the
+  attaching and holding new tabs. The hold of a tab with no opener ends by itself after
+  `HOLD_MAX_MS`; the hold of a popup then fails each of the popup's requests until a link change or a
+  detach (the popup's hold, below), so such a popup loads nothing. Only a `bridge.attachNew` op or a
+  link change sets the flag. So stage 4 restarts the
   relay only with a link change, or it turns the eager attach off first.
 - While it is on, the receiver attaches each new tab in `tabs.onCreated` at once (it becomes a bridge
   tab), and it starts the hold: its own `Fetch.enable` on the tab with the one pattern
@@ -2079,7 +2081,9 @@ hold it; the last bullet gives the numbers and what the relay does about it.
   - Any other tab (no opener: a tab of `tabs.create`, such as a tab of a triggered job, which starts
     at `about:blank` and sends no request before the answer; its cost is one more
     `Target.getTargetInfo` and `Fetch.enable`. A fetch tab is incognito, and the eager attach skips
-    it): when the target info answers, the hold's `Fetch.enable` with the one pattern
+    it. A tab of `tabs.create` with a URL whose subresource or frame request pauses before the
+    target info answers counts as a popup, and it fails each request after `HOLD_MAX_MS` with no
+    release): when the target info answers, the hold's `Fetch.enable` with the one pattern
     `{"urlPattern":"*","resourceType":"Document","requestStage":"Request"}` replaces the first,
     unless a client's `Fetch` command went first or a release began. A release that waits for a
     client's command follows an answer that comes meanwhile; a release that already ran treated the
