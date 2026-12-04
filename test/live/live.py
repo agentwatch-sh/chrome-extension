@@ -24,6 +24,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+# The wait after a popup's hold with no release: HOLD_MAX_MS (5 s, C10) and some time for the fail.
+HOLD_WAIT_S = 6.5
+
 # The page area starts below the tab strip and the toolbar (Chromium 156,
 # 1280x900 window at 0,0, no window manager).
 PAGE_TOP = 87
@@ -827,10 +830,15 @@ class Live:
                    and all(r["caught"] for r in rows if r["way"].startswith("about:blank")),
                    "server request time against tabs.onCreated and the release; page log; no hold event reached the relay",
                    caught=caught, release_to_req_ms=stats([r["release_to_req_ms"] for r in rows if r["caught"]]))
-        self.r.add("HOLD_MAX_MS: a hold with no release ends after 5 s", all(
-                   r["missed"] or (r["event_to_req_ms"] is not None and 4700 <= r["event_to_req_ms"] <= 5800 and r["loaded"])
+        # Receiver 0.3.19: a popup's held request fails at HOLD_MAX_MS (C10, the hold of a popup); a tab with no opener's goes on.
+        self.r.add("HOLD_MAX_MS: a hold with no release ends after 5 s: the held request of a tab with no opener then goes on, "
+                   "a popup's fails (it never reaches the site)", all(
+                   r["missed"] or (r["way"].startswith("about:blank") and r["event_to_req_ms"] is not None
+                                   and 4700 <= r["event_to_req_ms"] <= 5800 and r["loaded"])
+                   or (r["way"] == "window.open" and r["event_to_req_ms"] is None and not r["loaded"])
                    for r in fallback) and any(not r["missed"] for r in fallback),
-                   "server request time against tabs.onCreated", event_to_req_ms=[r["event_to_req_ms"] for r in fallback])
+                   "server request time against tabs.onCreated", event_to_req_ms=[r["event_to_req_ms"] for r in fallback],
+                   way=[r["way"] for r in fallback])
         self.r.add("a client's Fetch.enable during the hold: the held request's Fetch.requestPaused reaches the relay, "
                    "and the client continues it", all(sound(r) and (r["missed"] or r["forwarded"] == "/p/" + "hold-client-%d" % i)
                                                       for i, r in enumerate(client)) and any(r["forwarded"] for r in client),
@@ -934,6 +942,167 @@ class Live:
                    and others["tabs.create"].get("ok") is True and others["tabs.create"].get("has_opener") is False
                    and all(others[k].get("error") == "not an agent tab" for k in ("ctrl+t", "ctrl+n")),
                    "Target.getTargetInfo on each tab's own session", popups=[r["info"] for r in rows], others=others)
+
+    def popup_hold(self) -> None:
+        """C10's hold of a popup (receiver 0.3.19): a new tab whose target info names an opener is held for every
+        request type and frame until bridge.release, and its held requests fail at HOLD_MAX_MS and at a detach.
+        The kinds of popup of the spike of 2026-12-04 (a probe extension whose eager attach held every request
+        type): window.open as a popup and as a tab, window.open(''), a popup of another site, each with the
+        opener's script into its about:blank; noopener and a target=_blank link. Then a popup whose opener goes:
+        an opener tab that closes (window.close(), else the driver), a frame that removes itself; and the kind workers, whose shared worker
+        and service worker (from the popup's about:blank and from the opener) run in targets of their own. As
+        agent-browser's guard does, the opener's own session holds Fetch for every type; the driver continues
+        its paused requests after the popup's end. A marker request is held when it reaches the server after
+        the popup's end (the release or the detach), and left when it comes before; via says which session
+        paused it (opener: a client's Fetch.requestPaused on the opener reached the relay; popup: none did)."""
+        n = int(os.environ.get("POPUP_TRIALS", "3"))
+        delay = 1.0
+        base = sorted(set(self.ctl(op="daemon_state")["allow"]))
+        self.allow(sorted(set(base) | {"s1.localhost", "s2.localhost"}))
+        m0 = self.ctl.mark()
+        opener = self.new_tab(self.site("s1", "/popup-opener"))
+        loaded = self.ctl.wait(m0, 10, kind="page", page_kind="page-load", page="/popup-opener")
+        time.sleep(1.0)
+        guard = self.cdp(opener, "Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
+        on = self.bridge("bridge.attachNew", True)
+        other = "http://www.s2.localhost:%d" % self.port
+        continued: set = set()
+        # The requests that the popup's own session sends (the frames' documents, the workers) and those that only
+        # a worker of its own target sends.
+        popup_side = {"document", "frame", "outer-frame", "nested-frame", "srcdoc-img", "xsite-frame", "worker",
+                      "blob-worker-fetch", "doc-beacon", "doc-fetch", "doc-img"}
+        own_target = ("-shared", "-sw", "-shared-fetch", "-sw-fetch")
+
+        def opener_pauses(m: int) -> list[dict]:
+            return [e for e in self.ctl.events(m) if e["kind"] == "bridge-ev" and e.get("method") == "Fetch.requestPaused"
+                    and e.get("tab") == opener]
+
+        def continue_opener(m: int) -> None:
+            for e in opener_pauses(m):
+                if e.get("request_id") not in continued:
+                    continued.add(e.get("request_id"))
+                    self.cdp(opener, "Fetch.continueRequest", {"requestId": e.get("request_id")})
+
+        def run_in(tab: int | None, kind: str, tid: str) -> dict:
+            return self.cdp(tab, "Runtime.evaluate", {"expression": "run(%s, %s, %s)" % (json.dumps(kind), json.dumps(tid), json.dumps(other)),
+                                                      "userGesture": True, "returnByValue": True})
+
+        def trial(kind: str, i: int, end: str = "release") -> dict:
+            tid = "%s%d%s" % (kind.replace("-", ""), i, end)
+            source, gone = opener, None
+            if kind == "opener-gone":  # an opener of its own, with no guard, that calls window.close() right after window.open
+                m1 = self.ctl.mark()
+                source = self.new_tab(self.site("s1", "/popup-opener"))
+                self.ctl.wait(m1, 10, kind="page", page_kind="page-load", page="/popup-opener")
+                time.sleep(0.5)
+            m = self.ctl.mark()
+            said = run_in(source, kind, tid)
+            if kind == "frame-gone":  # a click in the frame gives the frame its own user activation
+                time.sleep(0.5)
+                for t in ("mousePressed", "mouseReleased"):
+                    self.cdp(opener, "Input.dispatchMouseEvent", {"type": t, "x": 50, "y": 50, "button": "left", "clickCount": 1})
+            ev = self.ctl.wait(m, 10, kind="bridge-ev", ev="tabs.onCreated") or {}
+            tab = ev.get("tab")
+            if kind == "opener-gone":
+                gone = self.ctl.wait(m, 2, kind="bridge-ev", ev="tabs.onRemoved", tab=source) is not None
+                if not gone:
+                    self.close_tab(source)
+            time.sleep(delay)
+            t_end = time.time()
+            ended = None
+            if end == "release":
+                ended = self.bridge("bridge.release", tab)
+            elif end == "detach":
+                ended = self.bridge("debugger.detach", tab)
+            time.sleep(0.5)
+            continue_opener(m)
+            time.sleep(HOLD_WAIT_S if end == "bound" else 1.5)
+            continue_opener(m)
+            time.sleep(0.5)
+            evs = self.ctl.events(m)
+            via_opener = {e.get("path") for e in opener_pauses(m)}
+            prefix = "/m/%s/" % tid
+            marks = []
+            for e in evs:
+                path = e.get("path") or ""
+                if e["kind"] != "req" or not (path.startswith(prefix) or path == "/pp/" + tid):
+                    continue
+                marks.append({"what": "document" if path.startswith("/pp/") else path[len(prefix):],
+                              "via": "opener" if path in via_opener else "popup", "held": e["ts"] >= t_end,
+                              "after_end_ms": round((e["ts"] - t_end) * 1000), "after_event_ms": round((e["ts"] - ev["ts"]) * 1000) if ev else None})
+            errors = [e.get("error") for e in evs if e["kind"] == "bridge-ev" and e["ev"] == "webNavigation.onErrorOccurred" and e.get("tab") == tab]
+            row = {"kind": kind, "end": end, "said": ((said.get("data") or {}).get("result") or {}).get("value"), "tab": tab,
+                   "attached": ev.get("attached"), "held": ev.get("held"), "end_ok": None if ended is None else ended.get("ok"),
+                   "opener_closed_itself": gone, "marks": sorted(marks, key=lambda x: x["after_end_ms"]), "errors": errors,
+                   "relay_pauses": [e.get("path") for e in evs if e["kind"] == "bridge-ev" and e.get("method") == "Fetch.requestPaused"
+                                    and e.get("tab") == tab]}
+            self.close_tab(tab)
+            time.sleep(0.3)
+            return row
+
+        reach = ["popup", "tab", "blank", "other-site"]
+        rows = [trial(kind, i) for i in range(n) for kind in reach]
+        cannot = [trial(kind, i) for i in range(n) for kind in ("noopener", "link")]
+        lost = [trial(kind, i) for i in range(n) for kind in ("opener-gone", "frame-gone")]
+        workers = [trial("workers", i) for i in range(n)]
+        failed = [trial("popup", i, end) for i in range(2) for end in ("bound", "detach")]
+        self.bridge("bridge.attachNew", False)
+        self.cdp(opener, "Fetch.disable")
+        self.close_tab(opener)
+        self.allow(base)
+        with open(os.path.join(self.run, "popup-hold.json"), "w", encoding="utf-8") as f:
+            json.dump({"rows": rows, "cannot": cannot, "lost": lost, "workers": workers, "failed": failed}, f, indent=1)
+
+        def count(rs: list, pred) -> str:
+            ms = [x for r in rs for x in r["marks"] if pred(x)]
+            return "%d of %d" % (sum(1 for x in ms if x["held"]), len(ms))
+
+        def reached(rs: list, kinds: list) -> dict:
+            return {k: sorted({x["what"] for r in rs if r["kind"] == k for x in r["marks"]}) for k in kinds}
+
+        every = [r for r in rows if r["marks"] and all(x["held"] for x in r["marks"])]
+        self.r.add("the popup case's setup: the opener page loaded, its guard's Fetch and bridge.attachNew [true] answered",
+                   bool(loaded) and guard.get("ok") is True and on.get("ok") is True, "page log; bridge answers")
+        self.r.add("a popup that its opener can reach (window.open as a popup and as a tab, window.open(''), a popup of another "
+                   "site) is attached and held, and each of its requests, of every type and frame, reaches the site only after "
+                   "the release (the opener's own after its guard's continue); no hold event reaches the relay",
+                   all(r["attached"] is True and r["held"] is True and not r["relay_pauses"] for r in rows) and len(every) == len(rows)
+                   and all(any(x["what"] == "worker" for x in r["marks"]) for r in rows),
+                   "server request time against the release; bridge events",
+                   popups_every_request_held="%d of %d" % (len(every), len(rows)),
+                   held_by_kind={k: count([r for r in rows if r["kind"] == k], lambda x: True) for k in reach},
+                   held_popup_session=count(rows, lambda x: x["via"] == "popup"), held_opener_session=count(rows, lambda x: x["via"] == "opener"),
+                   reached=reached(rows, reach))
+        self.r.add("noopener and a target=_blank link (no script of the opener reaches them): attached, and the page loads; "
+                   "the details count the requests that left before the hold was on (C10: the receiver cannot hold them)",
+                   all(r["attached"] is True and any(x["what"] == "document" for x in r["marks"]) for r in cannot),
+                   "server request time against the release",
+                   held_by_kind={k: count([r for r in cannot if r["kind"] == k], lambda x: True) for k in ("noopener", "link")},
+                   left={k: sorted({x["what"] for r in cannot if r["kind"] == k for x in r["marks"] if not x["held"]}) for k in ("noopener", "link")})
+        self.r.add("a popup whose opener goes (an opener tab that closes, a frame that removes itself): attached and held, "
+                   "and each request of the popup's own session reaches the site only after the release",
+                   bool(lost) and all(r["attached"] is True and r["held"] is True for r in lost)
+                   and all(x["held"] for r in lost for x in r["marks"] if x["what"] in popup_side)
+                   and all(any(x["what"] == "worker" for x in r["marks"]) for r in lost),
+                   "server request time against the release",
+                   held_popup_session={k: count([r for r in lost if r["kind"] == k], lambda x: x["what"] in popup_side) for k in ("opener-gone", "frame-gone")},
+                   opener_closed_itself=[r["opener_closed_itself"] for r in lost if r["kind"] == "opener-gone"],
+                   said=[r["said"] for r in lost], reached=reached(lost, ["opener-gone", "frame-gone"]))
+        self.r.add("measured: a shared worker and a service worker that the opener's script starts (from the popup's about:blank, "
+                   "and from the opener) run in targets of their own; the details say whether their requests waited for the release",
+                   all(r["attached"] is True and r["held"] is True for r in workers)
+                   and all(any(x["what"] == "opener-shared" for x in r["marks"]) for r in workers),
+                   "server request time against the release",
+                   own_target={w: count(workers, lambda x, w=w: x["what"] == w) for w in
+                               ("popup-shared", "popup-shared-fetch", "popup-sw", "popup-sw-fetch",
+                                "opener-shared", "opener-shared-fetch", "opener-sw", "opener-sw-fetch")},
+                   other_requests=count(workers, lambda x: not x["what"].endswith(own_target)), said=[r["said"] for r in workers])
+        self.r.add("fail closed: a popup's held requests fail at HOLD_MAX_MS and at a detach before the release; none of its own "
+                   "session's requests reaches the site",
+                   all(r["attached"] is True and r["held"] is True and not any(x["what"] in popup_side for x in r["marks"]) for r in failed)
+                   and all(r["end_ok"] is True for r in failed if r["end"] == "detach"),
+                   "server request log; bridge events", ends=[r["end"] for r in failed],
+                   reached=[sorted(x["what"] for x in r["marks"]) for r in failed], errors=[r["errors"] for r in failed])
 
     def hold_import(self) -> None:
         """The eager attach never attaches the import's restore tab (C10)."""
@@ -1107,7 +1276,7 @@ class Live:
 
 CASES = ["link", "stub_refusals", "static_block", "agent_old_state", "operator_list", "add_box", "operator_setup", "popup_before_login",
          "box_login", "keep_before", "send_s1", "keep_after", "nav_cases", "allowlist_change", "service_worker", "sw_removed", "big30", "big33",
-         "bridge_info", "nav_header", "frame_rule", "hold", "hold_import", "popup_opener", "act"]
+         "bridge_info", "nav_header", "frame_rule", "hold", "popup_hold", "hold_import", "popup_opener", "act"]
 
 
 def main() -> int:

@@ -130,8 +130,12 @@ export class Attachments {
     });
   }
 
+  // A popup's hold that fails each request (hold.js) ends with the detach.
   #detachNow(tabId) {
-    return call(() => this.#chrome.debugger.detach({ tabId })).finally(() => this.#live.delete(tabId));
+    return call(() => this.#chrome.debugger.detach({ tabId })).finally(() => {
+      this.#live.delete(tabId);
+      this.holds.drop(tabId);
+    });
   }
 
   // The receiver's close of a tab that has no attachment of this worker: an
@@ -190,14 +194,13 @@ export class Attachments {
         }
         if (epoch !== this.#epoch) {
           // A link change came while the attach ran: no connection owns the tab.
-          this.holds.drop(tabId);
           await this.#detachNow(tabId).catch(() => {});
           return no;
         }
         if (skipped()) {
           // The tab got the mark while the attach ran: no client takes its
           // held requests (they continue), and it is detached.
-          await this.holds.release(tabId, false);
+          await this.holds.release(tabId, "let");
           await this.#detachNow(tabId).catch(() => {});
           return no;
         }
@@ -225,7 +228,7 @@ export class Attachments {
       this.#tabs.delete(tabId);
       // The floor holds the tab again before its debugger goes: Chrome lets a paused request go at the detach.
       await call(() => this.onUnguard([tabId])).catch(() => {});
-      await this.holds.release(tabId, false); // the relay takes no request of a tab that it detaches
+      await this.holds.release(tabId, "gone"); // the relay takes no request of a tab that it detaches
       await this.#detachNow(tabId);
       return null;
     });
