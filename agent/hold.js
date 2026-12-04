@@ -3,8 +3,9 @@
 // as with Chrome's waitForDebuggerOnStart. A popup (a tab whose target info
 // names an opener) keeps every paused request, of every type and frame. Any
 // other tab keeps the document requests of its top frame only.
-// bridge.release, a detach, a link change or HOLD_MAX_MS ends it. A popup's
-// held requests fail at a detach, a link change and HOLD_MAX_MS.
+// bridge.release, a detach, a link change or HOLD_MAX_MS ends it. At the
+// last three a popup's hold fails its held requests and then each later one,
+// until a client's Fetch command answers or the tab's attachment ends.
 //
 // The bridge's commands share the tab's one chrome.debugger session, and one
 // Fetch handler serves the session. So a client's Fetch.enable on the tab
@@ -21,7 +22,8 @@ export const HOLD_FORCE_MS = 2000;
 const EVERY = [{ urlPattern: "*", requestStage: "Request" }];
 const DOCUMENTS = [{ urlPattern: "*", resourceType: "Document", requestStage: "Request" }];
 // Not BlockedByClient: that error starts the popup retry's reload
-// (popups.js), which no hold pauses, and a blocked notice.
+// (popups.js), which no hold pauses, and a blocked notice. onFailed keeps
+// the retry from sending its notice for this error.
 const FAILED = "Aborted";
 // Weakest first: a stronger end replaces the end of a release that waits.
 // let: the eager op leaves a tab that got the mark (its requests continue).
@@ -36,6 +38,7 @@ export class Holds {
   clearTimer = (h) => clearTimeout(h);
   forward = () => {}; // (source, method, params): an event of the tab to the relay
   onKept = () => {}; // (tabId): the hold keeps a document request of the tab's top frame (popups.js)
+  onFailed = () => {}; // (tabId): the hold fails a document request of the tab's top frame (popups.js)
 
   constructor(chrome) {
     this.#chrome = chrome;
@@ -55,7 +58,7 @@ export class Holds {
   // sends nothing between its attach and this. True when the hold is on. Its
   // Fetch events count from before Fetch.enable answers: a request can pause
   // before that answer comes. The tab's target gives the id of its top frame.
-  // A target info that fails or never answers leaves the hold a popup's.
+  // Until the target info answers (or when it fails), the hold is a popup's.
   async start(tabId) {
     const hold = {
       requests: [], top: undefined, popup: undefined, client: false, sent: 0, end: "relay", wake: null, releasing: false, fail: false, timer: null, done: null,
@@ -63,8 +66,11 @@ export class Holds {
     this.#holds.set(tabId, hold);
     const enabling = this.#send(tabId, "Fetch.enable", { patterns: EVERY });
     this.#send(tabId, "Target.getTargetInfo", {}).then((r) => {
-      const id = r && r.targetInfo ? r.targetInfo.openerId : undefined;
-      if (typeof id === "string" && id !== "") hold.popup = true;
+      const info = r && r.targetInfo ? r.targetInfo : {};
+      const named = (id) => typeof id === "string" && id !== "";
+      // Chrome clears openerId when an opener with no opener of its own
+      // closes; openerFrameId stays (measured on Chromium 156).
+      if (named(info.openerId) || named(info.openerFrameId)) hold.popup = true;
       else this.#narrow(tabId, hold);
     }, () => {});
     new Promise((resolve) => resolve(this.#chrome.debugger.getTargets())).then((targets) => {
@@ -84,20 +90,29 @@ export class Holds {
     return true;
   }
 
-  // After a client's Fetch command, the hold's Fetch.enable would replace the
+  // A request other than a top-frame document that paused before the read
+  // keeps the tab a popup's: an opener's script can have made it. After a
+  // client's Fetch command, the hold's Fetch.enable would replace the
   // client's patterns; after a release began, it would turn Fetch on again.
   #narrow(tabId, hold) {
-    if (this.#holds.get(tabId) !== hold || hold.done) return;
+    if (this.#holds.get(tabId) !== hold || hold.releasing) return;
+    if (hold.requests.some((k) => !k.doc)) {
+      hold.popup = true;
+      return;
+    }
     hold.popup = false;
-    const kept = hold.requests;
-    hold.requests = kept.filter((k) => k.doc);
-    for (const k of kept) if (!k.doc) this.#answer(tabId, k.params.requestId, false);
-    if (!hold.client && hold.sent === 0) this.#send(tabId, "Fetch.enable", { patterns: DOCUMENTS }).catch(() => {});
+    if (!hold.done && !hold.client && hold.sent === 0) this.#send(tabId, "Fetch.enable", { patterns: DOCUMENTS }).catch(() => {});
   }
 
-  #answer(tabId, requestId, fail) {
+  #answer(tabId, k, fail) {
+    const requestId = k.params.requestId;
+    if (fail && k.doc) this.onFailed(tabId);
     const params = fail ? { requestId, errorReason: FAILED } : { requestId };
     this.#send(tabId, fail ? "Fetch.failRequest" : "Fetch.continueRequest", params).catch(() => {});
+  }
+
+  #isDoc(hold, params) {
+    return params.resourceType === "Document" && (hold.top === undefined || params.frameId === hold.top);
   }
 
   // A debugger event: true when it belongs to a hold, so it never reaches the
@@ -112,15 +127,15 @@ export class Holds {
     if (method !== "Fetch.requestPaused" || source.sessionId !== undefined) return false;
     if (params === null || typeof params !== "object") return false;
     const hold = this.#holds.get(source.tabId);
-    if (!hold || hold.client) return false;
-    const doc = params.resourceType === "Document" && (hold.top === undefined || params.frameId === hold.top);
+    if (!hold || (hold.client && !hold.fail)) return false;
+    const k = { params, doc: this.#isDoc(hold, params) };
     if (hold.releasing) {
-      this.#answer(source.tabId, params.requestId, hold.fail);
-    } else if (doc || hold.popup !== false) {
-      hold.requests.push({ params, doc });
-      if (doc) this.onKept(source.tabId);
+      this.#answer(source.tabId, k, hold.fail);
+    } else if (k.doc || hold.popup !== false) {
+      hold.requests.push(k);
+      if (k.doc) this.onKept(source.tabId);
     } else {
-      this.#answer(source.tabId, params.requestId, false);
+      this.#answer(source.tabId, k, false);
     }
     return true;
   }
@@ -138,6 +153,11 @@ export class Holds {
   // every paused request and ended Fetch, so the hold is over.
   clientFetch(tabId, method, sent) {
     const hold = this.#holds.get(tabId);
+    if (hold && hold.fail) {
+      // A popup's hold that fails each request ends at the command's answer.
+      Promise.resolve(sent).then(() => this.#end(tabId, hold), () => {});
+      return;
+    }
     if (!hold || hold.releasing) return;
     hold.sent += 1;
     const settle = (ok) => {
@@ -154,12 +174,11 @@ export class Holds {
   // Ends the hold of the tab (none: nothing to do); end is one of ENDS. With
   // a client's Fetch on, the held requests' events go to the relay at
   // bridge.release (and at HOLD_MAX_MS for a tab with no opener), and the
-  // client continues them. Else the held requests continue, or fail (a
-  // popup's at the bound, a detach and a link change), and the hold's Fetch
-  // ends, except a client's after a popup's bound. With no client Fetch
-  // command in flight, the chrome calls start before this returns, so they
-  // reach Chrome before the relay's next command; else they wait for those
-  // answers.
+  // client continues them. Else the held requests continue and the hold's
+  // Fetch ends; a popup's fail at the bound, a detach and a link change, and
+  // its Fetch stays on (#finish). With no client Fetch command in flight,
+  // the chrome calls start before this returns, so they reach Chrome before
+  // the relay's next command; else they wait for those answers.
   release(tabId, end = "relay") {
     const hold = this.#holds.get(tabId);
     if (!hold) return Promise.resolve();
@@ -186,9 +205,14 @@ export class Holds {
     }
     hold.releasing = true;
     hold.fail = popup && (hold.end === "bound" || hold.end === "gone");
-    for (const k of hold.requests) this.#answer(tabId, k.params.requestId, hold.fail);
-    if (hold.client && hold.end === "bound") {
-      this.#end(tabId, hold);
+    for (const k of hold.requests) this.#answer(tabId, k, hold.fail);
+    hold.requests = [];
+    if (hold.fail) {
+      // Fetch.disable would let go each request that pauses on its way. At
+      // the bound a client's Fetch takes the later requests; else the hold
+      // fails each one until a client's Fetch command answers, the detach of
+      // a detach or a link change (attach.js), or Chrome's own detach.
+      if (hold.client && hold.end === "bound") this.#end(tabId, hold);
       return Promise.resolve();
     }
     return this.#send(tabId, "Fetch.disable").catch(() => {}).then(() => this.#end(tabId, hold));
@@ -200,7 +224,7 @@ export class Holds {
     for (const tabId of [...this.#holds.keys()]) void this.release(tabId, "gone");
   }
 
-  // Chrome ended the tab's attachment, and the hold with it.
+  // The tab's attachment ended, and the hold with it.
   drop(tabId) {
     const hold = this.#holds.get(tabId);
     if (hold) this.#end(tabId, hold);

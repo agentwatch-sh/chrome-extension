@@ -89,6 +89,7 @@ export class Receiver {
       this.fetchWindow.restored(data);
     };
     this.att.holds.onKept = (tabId) => this.popups.paused(tabId);
+    this.att.holds.onFailed = (tabId) => this.popups.holdFailed(tabId);
     this.att.onEagerOn = (tabId) => this.popups.lookUp(tabId);
     this.#listen();
   }

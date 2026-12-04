@@ -423,6 +423,30 @@ test("the retry: the first request of a covered host that the late rule blocked 
   assert.deepEqual(reloads(s), [[9]], "one reload");
 });
 
+test("the retry: a retry's request that a popup's hold fails (HOLD_MAX_MS, net::ERR_ABORTED) sends no blocked notice; another error of the reload still sends it", async () => {
+  for (const error of ["net::ERR_ABORTED", "net::ERR_CONNECTION_REFUSED"]) {
+    const s = await popupSetup({ eager: true });
+    s.f.openers_.set(9, "F7");
+    const late = lateRules(s);
+    await heldPopup(s);
+    nav(s, "onBeforeNavigate", 9, URL_A);
+    block(s, 9);
+    await flush();
+    await late();
+    await s.fire(RETRY_AFTER_MS);
+    assert.deepEqual(reloads(s), [[9]], error);
+    nav(s, "onBeforeNavigate", 9, URL_A);
+    if (error === "net::ERR_ABORTED") {
+      s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", paused("h1"));
+      await s.fire(HOLD_MAX_MS);
+      assert.ok(s.f.callsTo("debugger.sendCommand").some(([t, m, p]) => t.tabId === 9 && m === "Fetch.failRequest" && p.requestId === "h1"), "the hold failed it");
+    }
+    nav(s, "onErrorOccurred", 9, URL_A, { error });
+    await s.fire(RETRY_START_MS);
+    assert.deepEqual(s.notices(), error === "net::ERR_ABORTED" ? [] : [notice(9, "a.example")], error);
+  }
+});
+
 test("the retry: a rule that ends more than 50 ms after the error reloads at its end; an error after the rule reloads 50 ms after the error", async () => {
   const s = await popupSetup();
   const late = lateRules(s);

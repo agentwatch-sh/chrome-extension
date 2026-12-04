@@ -2066,21 +2066,28 @@ hold it; the last bullet gives the numbers and what the relay does about it.
   tab), and it starts the hold: its own `Fetch.enable` on the tab with the one pattern
   `{"urlPattern":"*","requestStage":"Request"}` (every type) and `Target.getTargetInfo`, both sent
   right behind the attach. The hold's reach comes from the target info (receiver 0.3.19):
-  - A **popup** (the target info names an opener, `openerId`: also a `noopener` popup and a clone of
-    a tab; a target info that fails or does not answer counts too): the hold keeps every paused
-    request of the tab, of every type and every frame, until the release. A frame or a dedicated
-    worker that the opener's script makes in the popup's `about:blank` sends its requests only
-    through the popup's session (measured, below), so they wait too. The cost: a popup's first
-    requests wait one relay round trip, until `bridge.release`.
-  - Any other tab (no opener: a tab of `tabs.create`, such as each tab that agent-browser's PageFetch
-    or a triggered job opens): when the target info answers, the hold's `Fetch.enable` with the one
-    pattern `{"urlPattern":"*","resourceType":"Document","requestStage":"Request"}` replaces the
-    first, unless a client's `Fetch` command went first or a release began. The hold keeps each
-    paused document request of the tab's top frame (the `frameId` that is the id of the tab's target
-    in `chrome.debugger.getTargets()`; each document request while that answer has not come) until
-    the release. It continues at once each other request (a request that paused before the target
-    info answered, or a frame's document request: for example a frame of a page whose own request
-    left before the hold was on).
+  - A **popup**: the target info names an opener, `openerId` or `openerFrameId` (Chrome clears
+    `openerId` when an opener with no opener of its own closes, and keeps `openerFrameId`:
+    measured), also a `noopener` popup and a clone of a tab. A tab counts as a popup until its
+    target info answers, also when the target info fails or does not answer, and when a request
+    other than a document request of its top frame paused before the answer (an opener's script
+    can have made it). The hold keeps every paused request of the tab, of every type and every
+    frame, until the release. A frame or a dedicated worker that the opener's script makes in the
+    popup's `about:blank` sends its requests only through the popup's session (measured, below), so
+    they wait too. The cost: a popup's first requests wait one relay round trip, until
+    `bridge.release`.
+  - Any other tab (no opener: a tab of `tabs.create`, such as a tab of a triggered job, which starts
+    at `about:blank` and sends no request before the answer; its cost is one more
+    `Target.getTargetInfo` and `Fetch.enable`. A fetch tab is incognito, and the eager attach skips
+    it): when the target info answers, the hold's `Fetch.enable` with the one pattern
+    `{"urlPattern":"*","resourceType":"Document","requestStage":"Request"}` replaces the first,
+    unless a client's `Fetch` command went first or a release began. A release that waits for a
+    client's command follows an answer that comes meanwhile; a release that already ran treated the
+    tab as a popup. The hold keeps each paused document request of the tab's top frame (the
+    `frameId` that is the id of the tab's target in `chrome.debugger.getTargets()`; each document
+    request while that answer has not come) until the release. It continues at once each other
+    request (a frame's document request: for example a frame of a page whose own request left
+    before the hold was on).
 
   So the tab waits as with Chrome's `waitForDebuggerOnStart`. A second top-level navigation during
   the hold waits too. The event comes when the attach and the hold are on (it does not wait for the
@@ -2139,16 +2146,25 @@ hold it; the last bullet gives the numbers and what the relay does about it.
   `Fetch.requestPaused` event to the relay, and the client continues the request. So the client's
   routes see the first request too.
 - A detach and a link change never give a held request to the relay, because no client takes them.
-  The receiver continues every held request of a tab with no opener, and it fails every held
-  request of a popup (`Fetch.failRequest` with `Aborted`: `BlockedByClient` would start the popup's
-  retry, a reload that no hold pauses, and a `blocked` notice); then it calls `Fetch.disable`. Until
-  that answers, it fails each request that a popup's hold still pauses.
+  The receiver continues every held request of a tab with no opener and calls `Fetch.disable`. It
+  fails every held request of a popup (`Fetch.failRequest` with `Aborted`: `BlockedByClient` would
+  start the popup's retry, a reload that no hold pauses; the retry sends no `blocked` notice for
+  the hold's `Aborted`), and then each request that the popup's `Fetch` pauses, until the detach.
 - At `HOLD_MAX_MS` the hold of a tab with no opener ends as a release does. A popup's held requests
-  fail there too (fail closed): with no client `Fetch`, the receiver then calls `Fetch.disable`; with
-  a client's `Fetch` on, the held requests do not go to the client, and its `Fetch` stays on. So a
-  popup's held request never continues by itself: only `bridge.release` lets it go, and the end of
-  the hold of a popup that gets the operator mark during its eager attach (each tab's scope, below).
-  Once its hold has ended, a popup's later requests have no hold, as for every tab.
+  fail there too (fail closed). With a client's `Fetch` on, they do not go to the client, and the
+  client's `Fetch` takes the later requests. With no client `Fetch`, the hold's `Fetch` stays on
+  and the receiver fails each later request (`Fetch.disable` would let go each request on its way,
+  and the popup's `about:blank` could get a new frame or worker), until a client's `Fetch` command
+  answers, the tab's detach (`debugger.detach`, a link change) or Chrome's own detach. A late
+  `bridge.release` changes nothing. The receiver does not close such a tab: the relay decides about
+  its tabs (C11, no guard, no tab), and a tab that fails each request sends nothing.
+- So a popup's held request goes on only at `bridge.release` (to the site, or to the client whose
+  `Fetch` is on), at the end of the hold of a popup that gets the operator mark during its eager
+  attach (each tab's scope, below), at a client's `Fetch.disable` (it continues every paused
+  request), and at a detach while it is still paused: Chrome lets each paused request go when an
+  attachment ends (the tab closed or crashed, or the cleanup at a worker's start, which knows no
+  hold). Once a popup's hold has ended by a release or a client's `Fetch` command, its later
+  requests have no hold, as for every tab.
 - The hold's own `Fetch` events never reach the relay, except those `Fetch.requestPaused` events.
 - Measured (the Linux server, Chromium 156 in Xvfb, 2026-11-04): Chrome creates a new tab's first request a
   few ms after `tabs.onCreated` reaches the receiver, and the attach and `Fetch.enable` take 3 to
@@ -2165,19 +2181,36 @@ hold it; the last bullet gives the numbers and what the relay does about it.
   A hold with no release ended 4992 to 5003 ms after `tabs.onCreated`. So the relay opens a tab that
   it must hold at `about:blank`, and navigates it after the release, as Playwright's `newPage` and
   `goto` do. The receiver cannot hold
-  the first request of a `noopener` popup.
+  the first request of a `noopener` popup. For a popup whose list covers its host, the block and
+  the retry cover that request: the static rule 1 (C5) blocks it, because the popup's scope rules
+  (its tab in the `tabIds` of its list's allow rules) come with the rule update that its
+  `webNavigation.onCreatedNavigationTarget` starts, after Chrome started the request (each tab's
+  scope, below); the retry's reload then comes while the hold is on, and the hold keeps it
+  (measured, below).
 - Measured for the hold of a popup (receiver 0.3.19; the Linux server, Chromium 156.0.8078.129 in Xvfb,
-  2026-12-04; the live test's case `popup_hold`, `test/live/README.md`). The opener's script wrote a frame, a
-  dedicated worker, an inline script and a beacon, a fetch and an image into each popup's `about:blank`; the
-  opener's own session held `Fetch` for every type, as agent-browser's guard does. Of 12 popups that the opener
-  can reach (`window.open` as a popup and as a tab, `window.open("")`, a popup of another site), each request
-  reached the site only after the release: 59 of 59 that the popup's session sent (its document, the frame,
-  the worker, its document's requests) and 39 of 39 that the opener's session sent. (A probe before this
-  change measured that the frame and the worker go only through the popup's session, which the document
-  hold of 0.3.18 does not keep.) Of 6 `noopener` popups and popups of a `target=_blank` link, DNR blocked each
-  first request (the rule came late), the retry's reload was held, and 24 of 24 requests came after the
-  release. A popup with no release, and one that the relay detached before the release (2 each): none of
-  the popup's session's requests reached the site, and its main frame ended with `net::ERR_ABORTED`.
+  2026-12-04; the live test's case `popup_hold`, `test/live/README.md`). The opener's script wrote into
+  each popup's `about:blank` a frame, a frame in a frame, a `srcdoc` frame, a frame of another site, a
+  dedicated worker, a `blob:` worker, an inline script and a beacon, a fetch and an image; the opener's own
+  session held `Fetch` for every type, as agent-browser's guard does. Of 12 popups that the opener can reach
+  (`window.open` as a popup and as a tab, `window.open("")`, a popup of another site), each request reached
+  the site only after the release: 94 of 94 that the popup's session sent and 39 of 39 that the opener's
+  session sent. (A probe before this change measured that the frames and the workers go only through the
+  popup's session, which the document hold of 0.3.18 does not keep.) The same for 6 popups whose opener
+  goes (a frame that opens the popup on a click and removes itself at once; an opener tab that closes,
+  2 s after `window.open`): 54 of 54 of the popups' sessions. A probe (CDP, no extension) measured the
+  target info: after an opener with no opener of its own closed, `openerId` was empty and
+  `openerFrameId` stayed; a removed frame's popup kept both. Of 6 `noopener` popups and popups of a
+  `target=_blank` link, the static rule 1 blocked each first request (the rule came late), the retry's
+  reload was held, and 24 of 24 requests came after the release. A popup with no release and one that
+  the relay detached before the release (2 each): none of the popup's session's requests reached the
+  site, and its main frame ended with `net::ERR_ABORTED`.
+- Workers in targets of their own (the same run, 3 popups). A shared worker's script request goes
+  through the session of the document that makes it: the popup's hold held it (3 of 3), the opener's
+  `Fetch` held the opener's (3 of 3). A worker's own requests go through the worker's own target, which no
+  hold and no client session of the bridge pauses: the opener's `Fetch` did not pause the fetch of the
+  opener's shared worker (3 of 3), and a service worker that the opener registered fetched its script and
+  sent its install request about 1 s before the release (3 of 3). A registration from the popup's
+  `about:blank` failed (3 of 3).
 
 **The daemon and the relay.**
 
@@ -2721,7 +2754,8 @@ blocked by its own list (C5; the per-scope design, sections 4 and 5).
   no second retry); and one when the retry starts no request. The packed agent has no
   `declarativeNetRequestFeedback` permission (`onRuleMatchedDebug` works only unpacked), so the
   signal of "no request" comes from `webNavigation`: no main-frame `onBeforeNavigate` of the URL
-  within `RETRY_START_MS = 1000` of the `tabs.reload`, or an `onErrorOccurred` with another error.
+  within `RETRY_START_MS = 1000` of the `tabs.reload`, or an `onErrorOccurred` with another error
+  (not the hold's own `net::ERR_ABORTED` when it fails the retry's request: the host is on the list).
   An `onBeforeNavigate` that comes after `RETRY_START_MS` gives a false `blocked` notice; the
   notice does not stop that navigation. "Blocked again" is a second `ERR_BLOCKED_BY_CLIENT` of the
   reload's own navigation, not of a later one.
