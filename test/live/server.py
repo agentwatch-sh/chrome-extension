@@ -678,79 +678,6 @@ awLog('page-load', {});
 setTimeout(() => window.stop(), 300);
 </script></head><body><h1>stopped __HOST__</h1><img src="/slow" width="1" height="1"></body></html>"""
 
-# C10's hold of a popup: the opener makes popups of each kind; each marker path names its trial and its
-# kind (/m/<trial>/<what>), since the request log keeps no query value. The opener's script writes into a
-# popup that it can reach (its about:blank, before the popup's own document): a beacon, a fetch and an image,
-# an inline script's beacon (the opener's session sends these), a frame, a frame in a frame, a srcdoc frame,
-# a frame of another site, a dedicated worker and a blob: worker (the popup's session sends these). The kind
-# "workers" also starts a shared worker and a service worker, from the popup's about:blank and from the
-# opener itself: each runs in a target of its own.
-POPUP_OPENER_HTML = r"""<!doctype html><html><head><meta charset="utf-8"><title>popup opener</title><script>__COMMON__
-awLog('page-load', {});
-</script></head><body><h1>popup opener</h1><a id="lnk" target="_blank">link</a><script>
-const mark = (id, what) => location.origin + '/m/' + id + '/' + what;
-let other = '';
-function scriptInto(w, id, workers) {
-  const out = [];
-  const step = (name, fn) => { try { fn(); out.push(name); } catch (e) { out.push(name + '-error'); } };
-  const add = (el) => (w.document.body || w.document.documentElement).appendChild(el);
-  const frame = (src) => { const f = w.document.createElement('iframe'); f.src = src; add(f); };
-  step('beacon', () => w.navigator.sendBeacon(mark(id, 'opener-beacon'), 'v'));
-  step('fetch', () => { w.fetch(mark(id, 'opener-fetch'), {method: 'POST', body: 'v', keepalive: true}).catch(() => {}); });
-  step('img', () => { const i = new w.Image(); i.src = mark(id, 'opener-img'); });
-  step('frame', () => frame(mark(id, 'frame')));
-  step('nested', () => frame(mark(id, 'outer-frame')));
-  step('srcdoc', () => { const f = w.document.createElement('iframe'); f.srcdoc = '<img src="' + mark(id, 'srcdoc-img') + '">'; add(f); });
-  step('xsite', () => frame(other + '/m/' + id + '/xsite-frame'));
-  step('inner', () => { const s = w.document.createElement('script'); s.textContent = 'navigator.sendBeacon(' + JSON.stringify(mark(id, 'inner-beacon')) + ", 'v')"; (w.document.head || w.document.documentElement).appendChild(s); });
-  step('worker', () => { new w.Worker(mark(id, 'worker')); });
-  step('blob', () => { new w.Worker(w.URL.createObjectURL(new w.Blob(['fetch(' + JSON.stringify(mark(id, 'blob-worker-fetch')) + ')'], {type: 'text/javascript'}))); });
-  if (workers) {
-    step('shared', () => { new w.SharedWorker(mark(id, 'popup-shared')); });
-    step('sw', () => { w.navigator.serviceWorker.register(mark(id, 'popup-sw')).catch(() => awLog('sw-error', {from: 'popup'})); });
-  }
-  return out.join(',');
-}
-window.scriptInto = scriptInto;
-window.run = (kind, id, otherSite) => {
-  other = otherSite;
-  const popup = '/pp/' + id;
-  const open = (url, features) => { const w = window.open(url, '_blank', features); return w ? scriptInto(w, id, false) : 'blocked'; };
-  if (kind === 'popup') return open(popup, 'width=400,height=300');
-  if (kind === 'tab') return open(popup);
-  if (kind === 'blank') return open('', 'width=400,height=300');
-  if (kind === 'other-site') return open(other + popup, 'width=400,height=300');
-  if (kind === 'noopener') return String(window.open(popup, '_blank', 'noopener'));
-  if (kind === 'link') { const a = document.getElementById('lnk'); a.href = popup; a.click(); return 'clicked'; }
-  if (kind === 'workers') {
-    try { new SharedWorker(mark(id, 'opener-shared')); } catch (e) {}
-    navigator.serviceWorker.register(mark(id, 'opener-sw')).catch(() => awLog('sw-error', {from: 'opener'}));
-    const w = window.open('', '_blank', 'width=400,height=300');
-    return w ? scriptInto(w, id, true) : 'blocked';
-  }
-  // The opener closes right after window.open; when it goes, Chrome clears the popup's openerId (C10, the hold).
-  if (kind === 'opener-gone') { const r = open(popup, 'width=400,height=300'); window.close(); return r; }
-  // A frame opens the popup on a click (the frame's own user activation) and removes itself at once.
-  if (kind === 'frame-gone') {
-    const f = document.createElement('iframe');
-    f.style = 'position:fixed;left:0;top:0;width:300px;height:200px;border:0;z-index:9';
-    // The trial id and the path hold letters, digits and slashes only.
-    f.srcdoc = `<button style="position:fixed;left:0;top:0;width:100%;height:100%" onclick="const w = open('${popup}', '_blank', 'width=400,height=300'); if (w) parent.scriptInto(w, '${id}', false); frameElement.remove();">open</button>`;
-    document.body.appendChild(f);
-    return 'frame';
-  }
-  return 'unknown kind';
-};
-</script></body></html>"""
-
-# The popup's own document: a beacon, a fetch and an image from its first script.
-POPUP_PAGE_HTML = r"""<!doctype html><html><head><meta charset="utf-8"><title>popup</title><script>
-const base = location.pathname.replace(/^\/pp\//, '/m/') + '/';
-navigator.sendBeacon(base + 'doc-beacon', 'v');
-fetch(base + 'doc-fetch', {method: 'POST', body: 'v', keepalive: true}).catch(() => {});
-new Image().src = base + 'doc-img';
-</script></head><body>popup</body></html>"""
-
 SW_PAGE_HTML = r"""<!doctype html><html><head><meta charset="utf-8"><title>sw</title><script>__COMMON__
 (async () => {
   await navigator.serviceWorker.register('/sw.js', {scope: '/'});
@@ -1109,20 +1036,6 @@ def make_handler(world: World) -> type:
                 return self._send(200, PNG, "image/png")
             if p == "/stopped":
                 return self._send(200, common(STOPPED_HTML).replace("__HOST__", host))
-            if p == "/popup-opener":
-                return self._send(200, common(POPUP_OPENER_HTML))
-            if p.startswith("/pp/"):
-                return self._send(200, POPUP_PAGE_HTML)
-            if p.startswith("/m/"):  # a marker: the request log is the record
-                what = p.rsplit("/", 1)[-1]
-                if what == "outer-frame":  # a frame in a frame
-                    return self._send(200, '<iframe src="%s"></iframe>' % html.escape(p[:-len(what)] + "nested-frame", quote=True))
-                if what.endswith("-shared"):  # a shared worker: one fetch
-                    return self._send(200, "fetch(%s)" % json.dumps(p + "-fetch"), "text/javascript")
-                if what.endswith("-sw"):  # a service worker: one fetch at its install
-                    return self._send(200, "self.addEventListener('install', (e) => e.waitUntil(fetch(%s).catch(() => {})));"
-                                      % json.dumps(p + "-fetch"), "text/javascript")
-                return self._send(200, b"", "text/javascript")
             if p == "/slow":
                 time.sleep(10)
                 try:

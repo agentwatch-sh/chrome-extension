@@ -676,8 +676,7 @@ test("bridge.info: the brand Google Chrome first, else Chromium, else an empty f
 
 const POPUP = { id: 9, windowId: 1, index: 2, openerTabId: 7, active: true, url: "", pendingUrl: "https://a.example/popup", title: "", status: "loading" };
 const HOLD_PATTERNS = [{ urlPattern: "*", resourceType: "Document", requestStage: "Request" }];
-const EVERY_PATTERNS = [{ urlPattern: "*", requestStage: "Request" }];
-const paused = (requestId, url = "https://a.example/popup", frameId = "F9", resourceType = "Document") => ({ requestId, request: { url, method: "GET" }, frameId, resourceType });
+const paused = (requestId, url = "https://a.example/popup", frameId = "F9") => ({ requestId, request: { url, method: "GET" }, frameId, resourceType: "Document" });
 const pauseEv = (tabId, params) => ({ t: "ev", ch: "bridge", ev: "debugger.onEvent", source: { tabId }, method: "Fetch.requestPaused", params });
 const holdTimers = (s) => s.timers.filter((t) => t.ms === HOLD_MAX_MS && !t.cleared);
 
@@ -700,19 +699,15 @@ test("the eager attach: one op of the tab's chain attaches the new tab and start
   s.f.chrome.tabs.onCreated.fire(structuredClone(POPUP));
   // All start in the listener: the hold's Fetch.enable does not wait for the
   // attach's answer (measured: the first request leaves a few ms after the
-  // event); it pauses every request until the target info answers; the
-  // targets give the id of the tab's top frame.
+  // event); the targets give the id of the tab's top frame.
   assert.deepEqual(callsSince(s.f, mark), [
     ["debugger.attach", [{ tabId: 9 }, "1.3"]],
-    ["debugger.sendCommand", [{ tabId: 9 }, "Fetch.enable", { patterns: EVERY_PATTERNS }]],
-    ["debugger.sendCommand", [{ tabId: 9 }, "Target.getTargetInfo", {}]],
+    ["debugger.sendCommand", [{ tabId: 9 }, "Fetch.enable", { patterns: HOLD_PATTERNS }]],
     ["debugger.getTargets", []],
   ]);
   assert.equal(s.att.isBridgeTab(9), false, "a bridge tab only once its hold is on");
   await flush();
-  // Its target info names no opener: the hold pauses document requests only.
-  assert.deepEqual(callsSince(s.f, mark).slice(4), [
-    ["debugger.sendCommand", [{ tabId: 9 }, "Fetch.enable", { patterns: HOLD_PATTERNS }]],
+  assert.deepEqual(callsSince(s.f, mark).slice(3), [
     ["debugger.sendCommand", [{ tabId: 9 }, "Page.getNavigationHistory", {}]],
     ["debugger.sendCommand", [{ tabId: 9 }, "Target.getTargetInfo", {}]],
   ]);
@@ -726,9 +721,8 @@ test("the eager attach: off, a tab of the agent's own origin, Chrome's refusal, 
   const cases = [
     ["off", { off: true }, { attached: false, held: false }, []],
     ["own origin", { tab: { ...POPUP, pendingUrl: own } }, { attached: false, held: false }, []],
-    // The fake answers the commands sent right behind a refused attach, so the target info's narrowing goes too.
-    ["Chrome refuses the attach", { attach: "Cannot access a chrome:// URL" }, { attached: false, held: false, error: "Cannot access a chrome:// URL" }, ["debugger.attach", "debugger.sendCommand", "debugger.sendCommand", "debugger.getTargets", "debugger.sendCommand"]],
-    ["Fetch.enable fails", { fetch: "No tab with given id 9." }, { attached: true, held: false }, ["debugger.attach", "debugger.sendCommand", "debugger.sendCommand", "debugger.getTargets", "debugger.sendCommand", "debugger.sendCommand"]],
+    ["Chrome refuses the attach", { attach: "Cannot access a chrome:// URL" }, { attached: false, held: false, error: "Cannot access a chrome:// URL" }, ["debugger.attach", "debugger.sendCommand", "debugger.getTargets"]],
+    ["Fetch.enable fails", { fetch: "No tab with given id 9." }, { attached: true, held: false }, ["debugger.attach", "debugger.sendCommand", "debugger.getTargets", "debugger.sendCommand", "debugger.sendCommand"]],
   ];
   for (const [name, c, want, calls] of cases) {
     const s = await setup();
@@ -777,10 +771,9 @@ test("a link change during the eager attach: the tab is detached, no hold stays,
   for (const at of ["attach", "Fetch.enable"]) {
     const s = await setup();
     await s.answer({ t: "req", id: "on", op: "bridge.attachNew", args: [true] });
-    const waiting = [];
-    const done = (v) => waiting.splice(0).forEach((r) => r(v));
-    if (at === "attach") s.f.impl["debugger.attach"] = () => new Promise((r) => waiting.push(r));
-    else s.f.impl["debugger.sendCommand"] = (t, method) => (method === "Fetch.enable" ? new Promise((r) => waiting.push(r)) : Promise.resolve({}));
+    let done;
+    if (at === "attach") s.f.impl["debugger.attach"] = () => new Promise((r) => (done = r));
+    else s.f.impl["debugger.sendCommand"] = (t, method) => (method === "Fetch.enable" ? new Promise((r) => (done = r)) : Promise.resolve({}));
     s.f.chrome.tabs.onCreated.fire(structuredClone(POPUP));
     await flush();
     const before = s.evs().length;
@@ -799,10 +792,9 @@ test("a tab that closes during its eager attach: Chrome's detach before the answ
   for (const at of ["attach", "Fetch.enable"]) {
     const s = await setup();
     await s.answer({ t: "req", id: "on", op: "bridge.attachNew", args: [true] });
-    const waiting = [];
-    const done = (v) => waiting.splice(0).forEach((r) => r(v));
-    if (at === "attach") s.f.impl["debugger.attach"] = () => new Promise((r) => waiting.push(r));
-    else s.f.impl["debugger.sendCommand"] = (t, method) => (method === "Fetch.enable" ? new Promise((r) => waiting.push(r)) : Promise.resolve({}));
+    let done;
+    if (at === "attach") s.f.impl["debugger.attach"] = () => new Promise((r) => (done = r));
+    else s.f.impl["debugger.sendCommand"] = (t, method) => (method === "Fetch.enable" ? new Promise((r) => (done = r)) : Promise.resolve({}));
     s.f.chrome.tabs.onCreated.fire(structuredClone(POPUP));
     await flush();
     const before = s.evs().length;
@@ -1016,189 +1008,9 @@ test("the cleanup at a link change releases every hold, also one with a client's
   assert.equal(holdTimers(s).length, 0);
 });
 
-// ---- the hold of a popup: every request type, fail closed ----
-
-// A popup: Chrome's target info of the tab names an opener (F7).
-async function heldPopup(s, tab = POPUP) {
-  s.f.openers_.set(tab.id, "F7");
-  await heldTab(s, tab);
-}
-const fails = (reqs) => reqs.map((p) => ["Fetch.failRequest", { requestId: p.requestId, errorReason: "Aborted" }]);
-const continues = (reqs) => reqs.map((p) => ["Fetch.continueRequest", { requestId: p.requestId }]);
-// A popup's first requests of each kind: its document, a frame's document, a dedicated worker, an image and a beacon.
-const popupRequests = () => [
-  paused("d1"), paused("f2", "https://c.example/frame", "F-child"), paused("w3", "https://c.example/worker.js", "F9", "Other"),
-  paused("i4", "https://c.example/img", "F9", "Image"), paused("b5", "https://c.example/beacon", "F-child", "Ping"),
-];
-
-test("a popup's hold (its target info names an opener): Fetch for every type stays on, and the hold keeps each paused request of every type and frame until bridge.release continues it", async () => {
-  const s = await setup();
-  const mark = s.f.calls.length;
-  await heldPopup(s);
-  assert.deepEqual(cmds(s.f, mark).filter(([m]) => m === "Fetch.enable"), [["Fetch.enable", { patterns: EVERY_PATTERNS }]], "no document pattern replaces it");
-  const before = s.evs().length;
-  const held = s.f.calls.length;
-  const reqs = popupRequests();
-  for (const p of reqs) s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", p);
-  assert.deepEqual(cmds(s.f, held), [], "the hold keeps each one");
-  const rel = s.f.calls.length;
-  await s.answer({ t: "req", id: "rel", op: "bridge.release", args: [9] });
-  assert.deepEqual(cmds(s.f, rel), [...continues(reqs), ["Fetch.disable", undefined]]);
-  assert.deepEqual(s.evs().slice(before), [], "no hold event reaches the relay");
-});
-
-test("a popup's release with a client's Fetch on: each held request of every type goes to the relay (the client's patterns take over)", async () => {
-  const s = await setup();
-  await heldPopup(s);
-  const reqs = popupRequests();
-  for (const p of reqs) s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", p);
-  await s.answer({ t: "req", id: "fe", op: "debugger.sendCommand", args: [{ tabId: 9 }, "Fetch.enable", { patterns: [{ urlPattern: "*" }] }] });
-  const before = s.evs().length;
-  const mark = s.f.calls.length;
-  await s.answer({ t: "req", id: "rel", op: "bridge.release", args: [9] });
-  assert.deepEqual(cmds(s.f, mark), []);
-  assert.deepEqual(s.evs().slice(before), reqs.map((p) => pauseEv(9, p)));
-  s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", paused("c6", "https://c.example/later", "F9", "XHR"));
-  assert.deepEqual(s.evs().at(-1), pauseEv(9, paused("c6", "https://c.example/later", "F9", "XHR")));
-});
-
-// The eager attach of POPUP (tab 9) whose first Target.getTargetInfo waits for info(); other commands answer {}
-// (or hang while hang() says so).
-async function slowInfoTab(s, hang = () => false) {
-  s.f.targets_.push({ id: "F9", tabId: 9, type: "page", attached: false });
-  await s.answer({ t: "req", id: "on", op: "bridge.attachNew", args: [true] });
-  const got = { info: null };
-  s.f.impl["debugger.sendCommand"] = (t, m, p) => {
-    if (m === "Target.getTargetInfo" && got.info === null) return new Promise((r) => (got.info = r));
-    if (hang(m, p)) return new Promise(() => {});
-    return Promise.resolve({});
-  };
-  s.f.chrome.tabs.onCreated.fire(structuredClone(POPUP));
-  await flush();
-  return got;
-}
-const NO_OPENER = { targetInfo: { targetId: "F9", type: "page", attached: true, canAccessOpener: false } };
-
-test("a tab with no opener keeps the document hold: when its target info answers, the hold's Fetch pauses document requests only; a document request of the top frame stays held", async () => {
-  const s = await setup();
-  const got = await slowInfoTab(s);
-  assert.equal(s.evs().at(-1).held, true, "the event does not wait for the target info");
-  const mark = s.f.calls.length;
-  s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", paused("d1"));
-  got.info(NO_OPENER);
-  await flush();
-  assert.deepEqual(cmds(s.f, mark), [["Fetch.enable", { patterns: HOLD_PATTERNS }]]);
-  const late = s.f.calls.length;
-  s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", paused("i2", "https://c.example/img", "F9", "Image"));
-  assert.deepEqual(cmds(s.f, late), continues([paused("i2")]), "a request that paused before the narrowing took effect goes on at once");
-  const rel = s.f.calls.length;
-  await s.answer({ t: "req", id: "rel", op: "bridge.release", args: [9] });
-  assert.deepEqual(cmds(s.f, rel), [...continues([paused("d1")]), ["Fetch.disable", undefined]]);
-});
-
-test("a popup by its target info: an openerFrameId alone (Chrome clears openerId when the opener closes) or a request other than a top-frame document before the read keeps every type held", async () => {
-  const cases = {
-    "openerFrameId only": [{ targetInfo: { ...NO_OPENER.targetInfo, openerFrameId: "F7" } }, []],
-    "a worker's request before the read": [NO_OPENER, [paused("w1", "https://c.example/worker.js", "F9", "Other")]],
-    "a frame's document request before the read": [NO_OPENER, [paused("f1", "https://c.example/frame", "F-child")]],
-  };
-  for (const [name, [answer, early]] of Object.entries(cases)) {
-    const s = await setup();
-    const got = await slowInfoTab(s);
-    const mark = s.f.calls.length;
-    for (const p of early) s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", p);
-    got.info(answer);
-    await flush();
-    const later = [paused("w2", "https://c.example/w2.js", "F9", "Other"), paused("i3", "https://c.example/img", "F9", "Image")];
-    for (const p of later) s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", p);
-    assert.deepEqual(cmds(s.f, mark), [], `${name}: no narrowing, and the hold keeps each request`);
-    const end = s.f.calls.length;
-    holdTimers(s)[0].fn();
-    await flush();
-    assert.deepEqual(cmds(s.f, end), fails([...early, ...later]), name);
-  }
-});
-
-test("a tab with no opener that counts as a popup by an early subresource (a tab of tabs.create with a URL) loads as before once the relay releases it", async () => {
-  const s = await setup();
-  const got = await slowInfoTab(s);
-  const early = [paused("i1", "https://c.example/img", "F9", "Image")];
-  for (const p of early) s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", p);
-  got.info(NO_OPENER);
-  await flush();
-  const later = [paused("s2", "https://c.example/app.js", "F9", "Script")];
-  for (const p of later) s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", p);
-  const rel = s.f.calls.length;
-  await s.answer({ t: "req", id: "rel", op: "bridge.release", args: [9] });
-  assert.deepEqual(cmds(s.f, rel), [...continues([...early, ...later]), ["Fetch.disable", undefined]]);
-});
-
-test("the narrowing never replaces a client's Fetch and never turns Fetch on after a release began", async () => {
-  const cases = ["a client's Fetch.enable that answered", "a client's Fetch.enable in flight", "a release that runs"];
-  for (const name of cases) {
-    const s = await setup();
-    const got = await slowInfoTab(s, (m, p) => (m === "Fetch.enable" && p && p.client) || m === "Fetch.disable");
-    if (name === cases[0]) await s.answer({ t: "req", id: "fe", op: "debugger.sendCommand", args: [{ tabId: 9 }, "Fetch.enable", {}] });
-    else if (name === cases[1]) s.send({ t: "req", id: "fe", op: "debugger.sendCommand", args: [{ tabId: 9 }, "Fetch.enable", { client: 1 }] });
-    else s.send({ t: "req", id: "rel", op: "bridge.release", args: [9] }); // its Fetch.disable has not answered
-    await flush();
-    const mark = s.f.calls.length;
-    got.info(NO_OPENER);
-    await flush();
-    assert.deepEqual(cmds(s.f, mark).filter(([m]) => m === "Fetch.enable"), [], name);
-  }
-});
-
-test("a target info that answers while a release waits for a client's command: the release follows it; a link change then upgrades the end (the held request of a tab with no opener goes on, a popup's fails), and no client gets it", async () => {
-  for (const popup of [false, true]) {
-    const label = popup ? "a popup" : "no opener";
-    const s = await setup();
-    let answer = null;
-    const got = await slowInfoTab(s);
-    const slow = s.f.impl["debugger.sendCommand"];
-    s.f.impl["debugger.sendCommand"] = (t, m, p) => (m === "Fetch.enable" && p && p.client ? new Promise((r) => (answer = r)) : slow(t, m, p));
-    s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", paused("d1"));
-    s.send({ t: "req", id: "fe", op: "debugger.sendCommand", args: [{ tabId: 9 }, "Fetch.enable", { client: 1 }] });
-    s.send({ t: "req", id: "rel", op: "bridge.release", args: [9] });
-    await flush();
-    const mark = s.f.calls.length;
-    got.info(popup ? { targetInfo: { ...NO_OPENER.targetInfo, openerId: "F7" } } : NO_OPENER);
-    await flush();
-    assert.deepEqual(cmds(s.f, mark), [], `${label}: the release waits, and no narrowing goes (a client's command is in flight)`);
-    const before = s.evs().length;
-    s.port().fireMessage({ t: "link", up: true }); // releaseAll: the waiting release's end becomes "gone"
-    await flush();
-    answer({});
-    await flush();
-    const sent = cmds(s.f, mark).filter(([m]) => m.startsWith("Fetch."));
-    assert.deepEqual(sent, popup ? fails([paused("d1")]) : [...continues([paused("d1")]), ["Fetch.disable", undefined]], label);
-    assert.deepEqual(s.evs().slice(before).filter((e) => e.ev === "debugger.onEvent"), [], `${label}: no client gets the held request`);
-  }
-});
-
-test("a target info that fails leaves the hold a popup's: every type stays held, and the held requests fail at HOLD_MAX_MS", async () => {
-  const s = await setup();
-  s.f.targets_.push({ id: "F9", tabId: 9, type: "page", attached: false });
-  await s.answer({ t: "req", id: "on", op: "bridge.attachNew", args: [true] });
-  s.f.impl["debugger.sendCommand"] = async (t, m) => {
-    if (m === "Target.getTargetInfo") throw new Error("No target with given id found");
-    return {};
-  };
-  const mark = s.f.calls.length;
-  s.f.chrome.tabs.onCreated.fire(structuredClone(POPUP));
-  await flush();
-  const reqs = [paused("d1"), paused("w2", "https://c.example/worker.js", "F9", "Other")];
-  for (const p of reqs) s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", p);
-  assert.deepEqual(cmds(s.f, mark).filter(([m]) => m !== "Target.getTargetInfo" && m !== "Page.getNavigationHistory"), [["Fetch.enable", { patterns: EVERY_PATTERNS }]]);
-  const end = s.f.calls.length;
-  holdTimers(s)[0].fn();
-  await flush();
-  assert.deepEqual(cmds(s.f, end), fails(reqs));
-});
-
-test("fail closed: at HOLD_MAX_MS, a detach and a link change a popup's held requests fail (Fetch.failRequest, Aborted), its Fetch stays on, and each later request fails until the tab's attachment ends; a tab with no opener's continue there, as before", async () => {
+test("a popup's hold is the hold of any new tab: document requests of its top frame only, and they go on at HOLD_MAX_MS, a detach and a link change", async () => {
   const ends = {
-    "HOLD_MAX_MS": async (s) => {
+    HOLD_MAX_MS: async (s) => {
       holdTimers(s)[0].fn();
       await flush();
     },
@@ -1209,74 +1021,20 @@ test("fail closed: at HOLD_MAX_MS, a detach and a link change a popup's held req
     },
   };
   for (const [name, end] of Object.entries(ends)) {
-    for (const popup of [true, false]) {
-      const label = `${name}, ${popup ? "a popup" : "no opener"}`;
-      const s = await setup();
-      if (popup) await heldPopup(s);
-      else await heldTab(s);
-      const reqs = popup ? popupRequests() : [paused("d1")];
-      for (const p of reqs) s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", p);
-      const before = s.evs().length;
-      const mark = s.f.calls.length;
-      await end(s);
-      assert.deepEqual(cmds(s.f, mark), popup ? fails(reqs) : [...continues(reqs), ["Fetch.disable", undefined]], label);
-      assert.deepEqual(s.evs().slice(before).filter((e) => e.ev === "debugger.onEvent"), [], label);
-      assert.equal(holdTimers(s).length, 0, label);
-      if (popup && name !== "HOLD_MAX_MS") {
-        assert.deepEqual(s.f.callsTo("debugger.detach").map(([t]) => t.tabId), [9], `${label}: the detach ends it`);
-        const after = s.f.calls.length;
-        s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", paused("x8", "https://c.example/x8", "F9", "XHR"));
-        assert.deepEqual(cmds(s.f, after), [], `${label}: no hold after the detach`);
-      }
-    }
-  }
-  // At HOLD_MAX_MS with no client Fetch: a popup's later request fails, a late bridge.release changes nothing, and the
-  // answer of a client's Fetch command ends the failing (Fetch.enable: the client's patterns take the later requests).
-  for (const method of ["Fetch.enable", "Fetch.disable"]) {
     const s = await setup();
-    await heldPopup(s);
-    holdTimers(s)[0].fn();
-    await flush();
+    // Chrome's target info of the tab names an opener: a page opened it.
+    s.f.openers_.set(9, "F7");
     const mark = s.f.calls.length;
-    s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", paused("w4", "https://c.example/w4.js", "F9", "Other"));
-    assert.deepEqual(cmds(s.f, mark), fails([paused("w4")]), method);
-    assert.deepEqual((await s.answer({ t: "req", id: "late", op: "bridge.release", args: [9] })).data, null);
-    const before = s.evs().length;
-    const after = s.f.calls.length;
-    s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", paused("w5", "https://c.example/w5.js", "F9", "Other"));
-    assert.deepEqual(cmds(s.f, after), fails([paused("w5")]), `${method}: still failing after the late release`);
-    await s.answer({ t: "req", id: "fc", op: "debugger.sendCommand", args: [{ tabId: 9 }, method, {}] });
-    s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", paused("c6", "https://c.example/later", "F9", "XHR"));
-    assert.deepEqual(s.evs().slice(before).filter((e) => e.ev === "debugger.onEvent"), [pauseEv(9, paused("c6", "https://c.example/later", "F9", "XHR"))], method);
-  }
-  // Chrome's own detach ends it too.
-  const s = await setup();
-  await heldPopup(s);
-  holdTimers(s)[0].fn();
-  await flush();
-  s.f.chrome.debugger.onDetach.fire({ tabId: 9 }, "target_closed");
-  const mark = s.f.calls.length;
-  s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", paused("x7", "https://c.example/x7", "F9", "XHR"));
-  assert.deepEqual(cmds(s.f, mark), []);
-});
-
-test("HOLD_MAX_MS with a client's Fetch on: a popup's held requests fail and the client's Fetch stays on (no Fetch.disable; later events go to the relay); a tab with no opener's go to the client, as before", async () => {
-  for (const popup of [true, false]) {
-    const label = popup ? "a popup" : "no opener";
-    const s = await setup();
-    if (popup) await heldPopup(s);
-    else await heldTab(s);
-    const reqs = popup ? popupRequests() : [paused("d1")];
-    for (const p of reqs) s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", p);
-    await s.answer({ t: "req", id: "fe", op: "debugger.sendCommand", args: [{ tabId: 9 }, "Fetch.enable", {}] });
-    const before = s.evs().length;
-    const mark = s.f.calls.length;
-    holdTimers(s)[0].fn();
-    await flush();
-    assert.deepEqual(cmds(s.f, mark), popup ? fails(reqs) : [], label);
-    assert.deepEqual(s.evs().slice(before), popup ? [] : reqs.map((p) => pauseEv(9, p)), label);
-    s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", paused("c6", "https://c.example/later", "F9", "XHR"));
-    assert.deepEqual(s.evs().at(-1), pauseEv(9, paused("c6", "https://c.example/later", "F9", "XHR")), label);
+    await heldTab(s);
+    assert.deepEqual(cmds(s.f, mark).filter(([m]) => m.startsWith("Fetch.")), [["Fetch.enable", { patterns: HOLD_PATTERNS }]], name);
+    const other = s.f.calls.length;
+    s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", paused("h1"));
+    s.f.chrome.debugger.onEvent.fire({ tabId: 9 }, "Fetch.requestPaused", paused("f3", "https://c.example/frame", "F-child"));
+    assert.deepEqual(cmds(s.f, other), [["Fetch.continueRequest", { requestId: "f3" }]], `${name}: a frame's request goes on at once`);
+    const ended = s.f.calls.length;
+    await end(s);
+    assert.deepEqual(cmds(s.f, ended).filter(([m]) => m.startsWith("Fetch.")), [["Fetch.continueRequest", { requestId: "h1" }], ["Fetch.disable", undefined]], name);
+    assert.ok(!s.f.callsTo("debugger.sendCommand").some(([, m]) => m === "Fetch.failRequest"), `${name}: the hold fails no request`);
   }
 });
 

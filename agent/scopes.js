@@ -20,8 +20,9 @@ export const ANY = "*";
 // scope may open any host of the public host class, minus the names of the
 // object's exclude. The service sends it only on the blanket Chrome's link,
 // in a blanket-shaped object (review M6): no list, no default, no operator,
-// one scope. listOf gives "*" for such a scope, and entriesOf gives its public
-// list, {public: true, exclude}, which no list's entries can be.
+// one scope; or on a repo profile's link, in a repo-shaped object (C4, the
+// repo profiles). listOf gives "*" for such a scope, and entriesOf gives its
+// public list, {public: true, exclude}, which no list's entries can be.
 export const PUBLIC = "*";
 // The names that are no public host, with every name under them (C4; review
 // I1: localdomain, as localhost.localdomain resolves to loopback).
@@ -75,7 +76,7 @@ const normalized = (e) => {
 // and lists are objects (C5: only an applied set_scopes sweeps, and only an
 // applied one is the reference of the new entries).
 export class ScopeSet {
-  constructor({ lists = {}, scopes = {}, default: def = null, operator = null, refused = 0, applied = false, exclude = [] } = {}) {
+  constructor({ lists = {}, scopes = {}, default: def = null, operator = null, refused = 0, applied = false, exclude = [], repo = false } = {}) {
     this.lists = lists;
     // The names that a "*" scope may not open (C4, exclude), and its public list.
     this.exclude = Object.freeze([...exclude]);
@@ -85,7 +86,15 @@ export class ScopeSet {
     this.operator = operator;
     this.refused = refused;
     this.applied = applied;
+    // A repo-shaped object (C4, the repo profiles).
+    this.repo = repo;
     Object.freeze(this);
+  }
+
+  // C10's contentDetails; C4, the repo profiles.
+  settingCovers(host, wild) {
+    if (this.union().some((d) => covers(d, host))) return true;
+    return this.repo && isPublicHost(host, this.exclude) && !(wild && this.exclude.some((d) => d.endsWith("." + host)));
   }
 
   // A scope's list: its scopes entry when it has one (no fall-back to
@@ -150,17 +159,22 @@ export function parseScopes(msg) {
   }
   const scopes = {};
   // A "*" applies only for a local scope of a blanket-shaped object with a
-  // good exclude (absent: none); else it counts 1 and applies as null.
+  // good exclude (absent: none), or of a repo-shaped one with a good exclude;
+  // else it counts 1 and applies as null.
   const blanket = isObj(m.lists) && Object.keys(m.lists).length === 0 && m.default === null
     && (!Object.hasOwn(m, "operator") || m.operator === null) && isObj(m.scopes) && Object.keys(m.scopes).length === 1
     && (!Object.hasOwn(m, "exclude") || goodExclude(m.exclude));
+  // C4, the repo profiles.
+  const repo = isObj(m.lists) && Object.keys(m.lists).length === 0 && m.default === null && m.operator === ANY
+    && isObj(m.scopes) && Object.keys(m.scopes).length >= 1 && Object.entries(m.scopes).every(([s, v]) => isName(s) && v === PUBLIC)
+    && Object.hasOwn(m, "exclude") && goodExclude(m.exclude);
   let star = false;
   if (isObj(m.scopes)) {
     for (const [scope, v] of Object.entries(m.scopes)) {
       if (!isScope(scope)) {
         refused += 1; // applies as absent: no connection can name it
-      } else if (v === PUBLIC && isName(scope) && blanket) {
-        scopes[scope] = PUBLIC; // a local scope's "*" (C4, the blanket profile)
+      } else if (v === PUBLIC && isName(scope) && (blanket || repo)) {
+        scopes[scope] = PUBLIC; // a local scope's "*" (C4, the blanket profile and the repo profiles)
         star = true;
       } else if (v === null || isName(v)) {
         scopes[scope] = v;
@@ -185,7 +199,7 @@ export function parseScopes(msg) {
     else refused += 1;
   }
   const exclude = star && Object.hasOwn(m, "exclude") ? [...new Set(m.exclude)] : [];
-  return new ScopeSet({ lists, scopes, default: def, operator, refused, applied: isObj(m.lists) && isObj(m.scopes), exclude });
+  return new ScopeSet({ lists, scopes, default: def, operator, refused, applied: isObj(m.lists) && isObj(m.scopes), exclude, repo });
 }
 
 // C5's worker removal: true when some scope has a list in last and in next,

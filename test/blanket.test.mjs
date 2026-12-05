@@ -15,6 +15,7 @@ const read = (p) => JSON.parse(readFileSync(new URL(p, import.meta.url), "utf8")
 const H = read("./vectors/hello.json");
 const S = read("./vectors/scopes.json");
 const noFloor = (rules) => rules.filter((r) => r.id !== 9 && r.id !== 89);
+const publicRules = (id, tabIds, exclude) => [...dnr.publicAllowRules(id, tabIds, exclude), dnr.publicBlockRule(tabIds, exclude)];
 const STAR = { lists: {}, scopes: { "web-blanket": "*" }, default: null, operator: null };
 const BOX = ["box.example.net", "box"];
 const STAR_BOX = { ...STAR, exclude: BOX };
@@ -43,7 +44,7 @@ test("isPublicHost gives the public host class of C4, with the names of exclude"
 
 test("the public rules match the same class as isPublicHost, for each URL form that Chrome gives, also when DNR would not strip a trailing dot", () => {
   assert.equal(typeof dnr.PUBLIC_HOST_FILTER, "string", "dnr.js has PUBLIC_HOST_FILTER");
-  const [main, , block] = dnr.publicRules(100, [7], BOX);
+  const [main, , block] = publicRules(100, [7], BOX);
   const allowRe = new RegExp(main.condition.regexFilter, "i");
   const blockRe = new RegExp(block.condition.regexFilter, "i");
   const inDomains = (host, list) => list.some((d) => host === d || host.endsWith("." + d));
@@ -67,7 +68,7 @@ test("the public rules match the same class as isPublicHost, for each URL form t
 });
 
 test("publicRules: two allow rules (priority 2) and a block rule of the excluded names (priority 3, every resource type), in the tabs of the scope", () => {
-  const [main, frames, block] = dnr.publicRules(100, [7, 8], BOX);
+  const [main, frames, block] = publicRules(100, [7, 8], BOX);
   const domains = [...NOT_BASE, ...BOX];
   assert.deepEqual(main, { id: 100, priority: 2, action: { type: "allow" }, condition: { regexFilter: dnr.PUBLIC_HOST_FILTER, excludedRequestDomains: domains, resourceTypes: ["main_frame"], tabIds: [7, 8] } });
   assert.deepEqual(frames, { id: 101, priority: 2, action: { type: "allow" }, condition: { regexFilter: dnr.PUBLIC_HOST_FILTER, excludedRequestDomains: domains, resourceTypes: ["sub_frame", "object"], tabIds: [7, 8] } });
@@ -140,17 +141,17 @@ test("set_scopes with \"*\": the scope's tabs get the public rules (the answer c
   });
   const res = await s.set(STAR_BOX);
   assert.deepEqual(res, { rules: 3, closed: 0, refused: 0 });
-  assert.deepEqual(noFloor(s.f.sessionRules_), dnr.publicRules(100, [7, 8], BOX));
+  assert.deepEqual(noFloor(s.f.sessionRules_), publicRules(100, [7, 8], BOX));
   assert.ok(!noFloor(s.f.sessionRules_).some((r) => r.id === dnr.MARKED_RULE_ID), "no rule 8");
   const tab = await s.answer({ id: "c1", op: "tabs.create", args: [{ url: "about:blank" }, "web-blanket"] });
   assert.equal(tab.ok, true);
   await flush();
-  assert.deepEqual(noFloor(s.f.sessionRules_), dnr.publicRules(100, [7, 8, tab.data.id], BOX));
+  assert.deepEqual(noFloor(s.f.sessionRules_), publicRules(100, [7, 8, tab.data.id], BOX));
   for (const id of [7, 8, tab.data.id]) {
     s.f.tabs_ = s.f.tabs_.filter((t) => t.id !== id);
     s.f.chrome.tabs.onRemoved.fire(id, { windowId: 1, isWindowClosing: false });
     await flush();
-    if (id === 7) assert.deepEqual(noFloor(s.f.sessionRules_), dnr.publicRules(100, [8, tab.data.id], BOX), "a tab's close leaves the others in the three rules");
+    if (id === 7) assert.deepEqual(noFloor(s.f.sessionRules_), publicRules(100, [8, tab.data.id], BOX), "a tab's close leaves the others in the three rules");
   }
   assert.deepEqual(ids(s), [], "the last tab's close removes the two allow rules and the block rule");
 });

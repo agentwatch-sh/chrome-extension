@@ -15,7 +15,9 @@
 // fake.targets_ does the same for its tab (Chrome closes it with no
 // beforeunload). With fake.trackNewTabs, a tab of tabs.create gets a target
 // ("T<id>") and closes the same way. fake.sessionRules_ and fake.dynamicRules_
-// hold the DNR rules.
+// hold the DNR rules. An updateSessionRules call whose result holds more than
+// fake.regexLimit_ rules with a regexFilter fails as a whole (Chrome's
+// MAX_NUMBER_OF_REGEX_RULES, 1000).
 // When fake.autoNavigate is true, the import's last script (leaveRestorePage)
 // fires webNavigation.onCommitted for its URL.
 //
@@ -95,6 +97,7 @@ export function makeFakeChrome() {
     trackDebuggerCommands: false, // detach fails running commands; an explicit detach sends no onDetach
     debuggerCommands_: new Set(),
     sessionRules_: [],
+    regexLimit_: 1000,
     incognitoAllowed: true,
     cookieStores_: [{ id: "0", tabIds: [] }],
     otrLingerMs: 0,
@@ -202,7 +205,11 @@ export function makeFakeChrome() {
         fake.dynamicRules_ = applyRules(fake.dynamicRules_, d);
       }),
       updateSessionRules: rec("declarativeNetRequest.updateSessionRules", async (d) => {
-        fake.sessionRules_ = applyRules(fake.sessionRules_, d);
+        const next = applyRules(fake.sessionRules_, d);
+        if (next.filter((r) => r.condition && typeof r.condition.regexFilter === "string").length > fake.regexLimit_) {
+          throw new Error("The number of regex rules exceeds the limit.");
+        }
+        fake.sessionRules_ = next;
       }),
       getSessionRules: rec("declarativeNetRequest.getSessionRules", async () => structuredClone(fake.sessionRules_)),
     },

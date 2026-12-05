@@ -219,9 +219,10 @@ frames, the channels, the parts and the messages stay, and the shim sends the sa
 stage 3, and on a box whose switch is off, the daemon is the party, as below.
 
 - receiver -> daemon:
-  `{"t":"hello","v":2,"version":"<manifest version>","channels":["main","bridge"],"features":["scopes","act","fetch","pay","blanket"]}`
+  `{"t":"hello","v":2,"version":"<manifest version>","channels":["main","bridge"],"features":["scopes","act","fetch","pay","blanket","repo_scopes"]}`
   (`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the
-  card payment's pay act requests, below, and a local scope's `"*"` of the blanket profile, below);
+  card payment's pay act requests, below, a local scope's `"*"` of the blanket profile, below, and the repo shape of
+  the repo profiles, below);
   `{"t":"res","id":"<id>","ok":true,"data":{...}}` or `{"t":"res","id":"<id>","ok":false,"error":"<text>"}`
   (a res on the bridge channel also has `"ch":"bridge"`, and its `data` can also be a list or `null`:
   C10);
@@ -658,7 +659,8 @@ files. The receiver needs no change for the Mac.
   remote scope's, or one in an object of another shape) counts 1 in `refused` and applies as `null`, so a `"*"` that
   reaches a receiver of the shared profile by mistake fails closed. From stage 3 the service sends it only to such a
   receiver, and only on the blanket Chrome's link. A receiver without the feature applies `"*"` as `null` and counts it
-  in `refused` (it is no valid name), so the scope has no list and fails closed.
+  in `refused` (it is no valid name), so the scope has no list and fails closed. The repo profiles (below) add one more
+  shape, for a receiver with the feature `repo_scopes`.
 - The public host class. A host is of the class when it is a name of two labels or more, each label of `[a-z0-9_-]`
   (lowercase, punycode and with no trailing dot, as C5 writes an entry), whose last label holds a letter or `_`, and it
   is none of these: an IP literal (IPv4 in each form that Chrome's URL parser takes, such as `0x7f.1` or `2130706433`,
@@ -680,6 +682,34 @@ files. The receiver needs no change for the Mac.
   Local Network Access check covers a public page's subresource requests to loopback and private ranges.
 - The shared vectors: `test/vectors/scopes.json` holds objects with `"*"` (also a remote scope's) and a sweep with
   `"*"`, and `test/vectors/hello.json` the feature.
+
+**The repo profiles (the receiver 0.3.20).** The design is agent-browser
+`docs/superpowers/specs/2026-12-04-per-repo-profiles-design.md`, sections 4.3 and 11 (11.9, O6), and agent-browser
+`docs/contracts/C11.md`, the repo profiles, "The receiver's part". Each repo has an agent Chrome of its own (its
+profile), with its own receiver and its own native link, and a local scope there opens any host of the public host
+class (the blanket profile, above). The receiver keeps each tab's scope (C10, each tab's scope), so each session of the
+repo stays a scope of its own, each with `"*"`. From stage 3 only agent-browser's service sends this shape, and only on
+a repo profile's link; the daemon never sends it.
+
+- The feature. A receiver with this part has the feature `"repo_scopes"` in its hello's `features`. The hello line
+  above and `test/vectors/hello.json` hold it. A receiver without it applies each `"*"` of the repo shape as `null` and
+  counts it in `refused`, so the scopes fail closed.
+- The repo shape. Only a receiver whose hello has the feature `repo_scopes` takes it: a `set_scopes` with `lists` an
+  empty object, `default` `null`, `operator` `"*"`, one local scope or more, each with `"*"`, and a good `exclude`
+  (the blanket profile, above). Each scope of the object is a local scope with `"*"` (the receiver's call, the
+  smallest rule that C11 allows): an object that also holds a remote scope, a scope with `null` or a list name, or a
+  name that matches neither of C11's patterns has no repo shape. The receiver applies C4's rule of `"*"` to each of
+  those scopes (the public host class minus `exclude`), with no count in `refused`, and its check of a content
+  setting's host takes a host of the class (C10, `contentDetails`). The marked tabs have the `operator` value `"*"`
+  (rule 8), as before.
+- Every other `"*"` stays as C4 says: outside the blanket shape and the repo shape, it counts 1 in `refused` and applies
+  as `null`, for example a remote scope's `"*"`, or a `"*"` in an object with a list, with a `default` that is not
+  `null`, or with a bad `exclude`. The blanket shape stays as the blanket profile says.
+- C5's public rules hold for each `"*"` scope: two allow rules of its own, and one block rule 91 for the tabs of all of
+  them.
+- The shared vectors: `test/vectors/scopes.json` holds a repo-shaped object, three objects that fail closed (one more
+  scope with `null`, a remote scope's `"*"`, no `exclude`), and the sweep of one of two `"*"` scopes, and
+  `test/vectors/hello.json` the feature.
 
 ### C5. The allowlist and the block
 
@@ -771,14 +801,25 @@ files. The receiver needs no change for the Mac.
     path: so no IPv4 literal (Chrome's URL parser writes each IPv4 form in dotted decimal) and no IPv6 literal
     (`[...]`). The excluded domains take out each name under them too. And the block rule (review M1): session rule id
     91, priority 3, `{"type":"block"}`, `regexFilter` `publicBlockFilter(exclude)` (`agent/dnr.js`), every resource type
-    (the main frame among them), `tabIds` = the tabs of the scope. Its pattern, as the fetch window's pattern of local
-    names: a scheme, a userinfo part, any names before, then `localhost`, `local`, `internal`, `home.arpa`,
+    (the main frame among them), `tabIds` = the tabs of each `"*"` scope. Its pattern, as the fetch window's pattern of
+    local names: a scheme, a userinfo part, any names before, then `localhost`, `local`, `internal`, `home.arpa`,
     `localdomain` or a name of `exclude`, each with an optional trailing dot, then a port of digits or the path. So the
     block does not rest on how DNR reads a trailing dot in `excludedRequestDomains`, and it blocks each request of the
-    tab to such a name, also a subresource or a WebSocket. One scope at most has `"*"` (a blanket-shaped `set_scopes`),
-    so rule 91 is one rule; it comes and goes with the two allow rules. A main frame or a frame of a host outside the
-    class matches no allow rule of the tab, so static rules 1 and 3 block it. The guard, the closing rule and the sweep
-    judge such a tab by the same class (`isPublicHost` in `agent/scopes.js`). In the check of the worker removal (a
+    tab to such a name, also a subresource or a WebSocket. Rule 91 is one rule, also when several scopes have `"*"` (a
+    repo-shaped `set_scopes`: C4, the repo profiles): its pattern comes only from the object's `exclude`, which is one
+    for each `set_scopes`, and it comes with the first tab of a `"*"` scope and goes with the last. Each `"*"` scope
+    keeps its own two allow rules, with its own ids of the scope rules. A sweep (a new `set_scopes` that leaves a `"*"`
+    scope out) removes that scope's two allow rules; its tabs stay in rule 91 until they close. The limit: Chrome takes
+    at most 1000 rules with a `regexFilter`: rule 91, the two allow rules of each `"*"` scope with an open tab, and the
+    fetch window's 8 while it is open. So at most 499 such scopes fit, and with more than 495 the write of a fetch
+    window's rules fails; past 499 the rule update fails, and the receiver fails closed (a failed
+    `updateSessionRules`, below). Two limits, stated plainly: a popup of a `"*"` tab joins rule 91 only with its rule
+    update (C10, each tab's scope), so a request that its opener's script makes from the popup's `about:blank` before
+    that update is not blocked; and a request with no tab (a service worker or a shared worker) matches no `tabIds`, so
+    rule 91 never blocks it. On Linux each repo profile's Chrome reaches the network only through its address proxy
+    (agent-browser `docs/contracts/C11.md`, the repo profiles), which blocks private addresses. A main frame or a frame of a host outside the class matches no allow rule of the tab,
+    so static rules 1 and 3 block it. The guard, the closing rule and the sweep judge such a tab by the same class
+    (`isPublicHost` in `agent/scopes.js`). In the check of the worker removal (a
     list that shrinks), the list of a `"*"` scope holds every host of the class minus its `exclude` names: a change
     from `"*"` to a list shrinks; a change from a list to `"*"` shrinks only when the list holds a host outside the
     class or under a name of `exclude`; a change of `exclude` shrinks when it gains a name. The worker removal itself
@@ -1046,10 +1087,11 @@ files. The receiver needs no change for the Mac.
     down (a redirect, the callback of a sign-in, a `meta refresh`); with its rules kept it stays
     under its own list, with them removed it would fail closed and show an error page.
   - A failed `updateSessionRules` (the rule limit, a Chrome error) fails closed: the receiver
-    removes every scope rule and rule 8 with a remove-only call and keeps the map and the marks, so
-    the tabs of every scope are blocked until the next update that succeeds; that next update is a
-    full replace from the map. A failed `set_scopes` answers `ok: false` after the tabs close (the
-    closing rule runs with the new lists). If the remove-only call fails too, old rules can stay in
+    removes every scope rule and rule 8 in one call that keeps rule 91 for each tab that had it or
+    whose scope has `"*"` (static rules 1 and 3 block no subresource and no WebSocket), and keeps the
+    map and the marks, so the tabs of every scope are blocked until the next update that succeeds;
+    that next update is a full replace from the map. A failed `set_scopes` answers `ok: false` after
+    the tabs close (the closing rule runs with the new lists). If that call fails too, old rules can stay in
     force: the guard below still judges each navigation by the new lists of the map, the closing
     rule still runs, and every later change is a full replace until one succeeds.
 - So a tab of no list matches no allow rule and fails closed. Session rules go at a browser restart
@@ -1653,7 +1695,7 @@ whose switch is off, the relay and the daemon are the parties, as below.
 
 Two words. A **bridge tab** is a tab that the bridge attached (`debugger.attach` or the eager
 attach, below) and did not detach since. The **hold** is a different thing: the receiver holds the
-first requests of a new tab (below).
+first document request of a new tab (below).
 
 **The path of a message.**
 
@@ -1733,7 +1775,9 @@ first requests of a new tab (below).
     `allow` or `block`. `primaryPattern` is `<scheme>://<host>/*` or `<scheme>://<host>:<port>/*`.
     `<scheme>` is `http`, `https` or `*`. `<host>` is a host that a list of the receiver's last
     applied `set_scopes` covers (C4, C5: any list, because the receiver does not know which scope
-    calls), with or without `*.` before it.
+    calls), with or without `*.` before it. With a repo-shaped last applied `set_scopes` (C4, the
+    repo profiles) it can also be a host of the public host class that is no name of `exclude` and
+    under none, and with `*.` only when no name of `exclude` is under it.
   - A new tab or window opens at `about:blank` only: it makes no request before its scope rule is in
     force (each tab's scope, below), and `debugger.sendCommand` sends no `Target.createTarget` (the
     kind `method`). So a bridge op never opens a site, a `chrome:`, `file:` or `javascript:` URL, or
@@ -2059,44 +2103,20 @@ hold it; the last bullet gives the numbers and what the relay does about it.
   and it goes off at each link change. The relay turns it on while at least one client connection is
   open (C11). The relay sends `bridge.attachNew` with `[false]` when it stops. When a relay restarts
   with no link change, the flag may still be on and the receiver does nothing about it: it keeps
-  attaching and holding new tabs. The hold of a tab with no opener ends by itself after
-  `HOLD_MAX_MS`; the hold of a popup then fails each of the popup's requests until a link change or a
-  detach (the popup's hold, below), so such a popup loads nothing. Only a `bridge.attachNew` op or a
-  link change sets the flag. So stage 4 restarts the
+  attaching and holding new tabs, and each hold ends by itself after `HOLD_MAX_MS`, so no tab waits
+  for ever. Only a `bridge.attachNew` op or a link change sets the flag. So stage 4 restarts the
   relay only with a link change, or it turns the eager attach off first.
 - While it is on, the receiver attaches each new tab in `tabs.onCreated` at once (it becomes a bridge
   tab), and it starts the hold: its own `Fetch.enable` on the tab with the one pattern
-  `{"urlPattern":"*","requestStage":"Request"}` (every type) and `Target.getTargetInfo`, both sent
-  right behind the attach. The hold's reach comes from the target info (receiver 0.3.19):
-  - A **popup**: the target info names an opener, `openerId` or `openerFrameId` (Chrome clears
-    `openerId` when an opener with no opener of its own closes, and keeps `openerFrameId`:
-    measured), also a `noopener` popup and a clone of a tab. A tab counts as a popup until its
-    target info answers, also when the target info fails or does not answer, and when a request
-    other than a document request of its top frame paused before the answer (an opener's script
-    can have made it). The hold keeps every paused request of the tab, of every type and every
-    frame, until the release. A frame or a dedicated worker that the opener's script makes in the
-    popup's `about:blank` sends its requests only through the popup's session (measured, below), so
-    they wait too. The cost: a popup's first requests wait one relay round trip, until
-    `bridge.release`.
-  - Any other tab (no opener: a tab of `tabs.create`, such as a tab of a triggered job, which starts
-    at `about:blank` and sends no request before the answer; its cost is one more
-    `Target.getTargetInfo` and `Fetch.enable`. A fetch tab is incognito, and the eager attach skips
-    it. A tab of `tabs.create` with a URL whose subresource or frame request pauses before the
-    target info answers counts as a popup, and it fails each request after `HOLD_MAX_MS` with no
-    release): when the target info answers, the hold's `Fetch.enable` with the one pattern
-    `{"urlPattern":"*","resourceType":"Document","requestStage":"Request"}` replaces the first,
-    unless a client's `Fetch` command went first or a release began. A release that waits for a
-    client's command follows an answer that comes meanwhile; a release that already ran treated the
-    tab as a popup. The hold keeps each paused document request of the tab's top frame (the
-    `frameId` that is the id of the tab's target in `chrome.debugger.getTargets()`; each document
-    request while that answer has not come) until the release. It continues at once each other
-    request (a frame's document request: for example a frame of a page whose own request left
-    before the hold was on).
-
-  So the tab waits as with Chrome's `waitForDebuggerOnStart`. A second top-level navigation during
-  the hold waits too. The event comes when the attach and the hold are on (it does not wait for the
-  target info), and says `"attached":true,"held":true`. For a tab with no navigation target by then,
-  the opener look-up (each tab's scope, below) runs first, in the same op of the tab's chain.
+  `{"urlPattern":"*","resourceType":"Document","requestStage":"Request"}`, sent right behind the
+  attach. The hold keeps each paused document request of the tab's top frame (the `frameId` that is
+  the id of the tab's target in `chrome.debugger.getTargets()`; each document request while that
+  answer has not come) until the release, so the tab waits as with Chrome's
+  `waitForDebuggerOnStart`. A second top-level navigation during the hold waits too. It continues a
+  frame's document request at once (for example a frame of a page whose own request left before the
+  hold was on). The event comes when the attach and the hold are on, and says
+  `"attached":true,"held":true`. For a tab with no navigation target by then, the opener look-up
+  (each tab's scope, below) runs first, in the same op of the tab's chain.
 - `held` says that the hold is on, not that it caught a request: a request that Chrome started
   before the hold was on goes to the site at once. `"attached":true,"held":false`: the hold's
   `Fetch.enable` failed, or the relay had attached the tab first. With an `error` (Chrome refused
@@ -2122,9 +2142,8 @@ hold it; the last bullet gives the numbers and what the relay does about it.
   tab (it does not wait for the answer: while the hold keeps a tab's first request, Chrome answers
   no command of that tab, and waiting held every popup for 5 s; measured), or before it detaches a
   tab that no connection took. `debugger.detach` releases the
-  hold too. The receiver ends a hold itself after `HOLD_MAX_MS = 5000` (from when the hold is
-  on), so a tab never waits for a relay that does not answer (a popup's held requests then fail,
-  below). When a release waits for the answer of
+  hold too. The receiver releases a hold itself after `HOLD_MAX_MS = 5000` (from when the hold is
+  on), so a tab never waits for a relay that does not answer. When a release waits for the answer of
   a client's `Fetch` command (below) and that answer does not come within `HOLD_FORCE_MS = 2000`,
   the receiver ends the hold anyway.
 - One `Fetch` handler serves the tab's session, for the hold and for the client. So a client's
@@ -2149,26 +2168,8 @@ hold it; the last bullet gives the numbers and what the relay does about it.
   continues the held requests nor calls `Fetch.disable`. It sends each held request's
   `Fetch.requestPaused` event to the relay, and the client continues the request. So the client's
   routes see the first request too.
-- A detach and a link change never give a held request to the relay, because no client takes them.
-  The receiver continues every held request of a tab with no opener and calls `Fetch.disable`. It
-  fails every held request of a popup (`Fetch.failRequest` with `Aborted`: `BlockedByClient` would
-  start the popup's retry, a reload that no hold pauses; the retry sends no `blocked` notice for
-  the hold's `Aborted`), and then each request that the popup's `Fetch` pauses, until the detach.
-- At `HOLD_MAX_MS` the hold of a tab with no opener ends as a release does. A popup's held requests
-  fail there too (fail closed). With a client's `Fetch` on, they do not go to the client, and the
-  client's `Fetch` takes the later requests. With no client `Fetch`, the hold's `Fetch` stays on
-  and the receiver fails each later request (`Fetch.disable` would let go each request on its way,
-  and the popup's `about:blank` could get a new frame or worker), until a client's `Fetch` command
-  answers, the tab's detach (`debugger.detach`, a link change) or Chrome's own detach. A late
-  `bridge.release` changes nothing. The receiver does not close such a tab: the relay decides about
-  its tabs (C11, no guard, no tab), and a tab that fails each request sends nothing.
-- So a popup's held request goes on only at `bridge.release` (to the site, or to the client whose
-  `Fetch` is on), at the end of the hold of a popup that gets the operator mark during its eager
-  attach (each tab's scope, below), at a client's `Fetch.disable` (it continues every paused
-  request), and at a detach while it is still paused: Chrome lets each paused request go when an
-  attachment ends (the tab closed or crashed, or the cleanup at a worker's start, which knows no
-  hold). Once a popup's hold has ended by a release or a client's `Fetch` command, its later
-  requests have no hold, as for every tab.
+- A detach and a link change never give a held request to the relay: the receiver continues every
+  held request and calls `Fetch.disable`, because no client takes them.
 - The hold's own `Fetch` events never reach the relay, except those `Fetch.requestPaused` events.
 - Measured (the Linux server, Chromium 156 in Xvfb, 2026-11-04): Chrome creates a new tab's first request a
   few ms after `tabs.onCreated` reaches the receiver, and the attach and `Fetch.enable` take 3 to
@@ -2185,36 +2186,7 @@ hold it; the last bullet gives the numbers and what the relay does about it.
   A hold with no release ended 4992 to 5003 ms after `tabs.onCreated`. So the relay opens a tab that
   it must hold at `about:blank`, and navigates it after the release, as Playwright's `newPage` and
   `goto` do. The receiver cannot hold
-  the first request of a `noopener` popup. For a popup whose list covers its host, the block and
-  the retry cover that request: the static rule 1 (C5) blocks it, because the popup's scope rules
-  (its tab in the `tabIds` of its list's allow rules) come with the rule update that its
-  `webNavigation.onCreatedNavigationTarget` starts, after Chrome started the request (each tab's
-  scope, below); the retry's reload then comes while the hold is on, and the hold keeps it
-  (measured, below).
-- Measured for the hold of a popup (receiver 0.3.19; the Linux server, Chromium 156.0.8078.129 in Xvfb,
-  2026-12-04; the live test's case `popup_hold`, `test/live/README.md`). The opener's script wrote into
-  each popup's `about:blank` a frame, a frame in a frame, a `srcdoc` frame, a frame of another site, a
-  dedicated worker, a `blob:` worker, an inline script and a beacon, a fetch and an image; the opener's own
-  session held `Fetch` for every type, as agent-browser's guard does. Of 12 popups that the opener can reach
-  (`window.open` as a popup and as a tab, `window.open("")`, a popup of another site), each request reached
-  the site only after the release: 94 of 94 that the popup's session sent and 39 of 39 that the opener's
-  session sent. (A probe before this change measured that the frames and the workers go only through the
-  popup's session, which the document hold of 0.3.18 does not keep.) The same for 6 popups whose opener
-  goes (a frame that opens the popup on a click and removes itself at once; an opener tab that closes,
-  2 s after `window.open`): 54 of 54 of the popups' sessions. A probe (CDP, no extension) measured the
-  target info: after an opener with no opener of its own closed, `openerId` was empty and
-  `openerFrameId` stayed; a removed frame's popup kept both. Of 6 `noopener` popups and popups of a
-  `target=_blank` link, the static rule 1 blocked each first request (the rule came late), the retry's
-  reload was held, and 24 of 24 requests came after the release. A popup with no release and one that
-  the relay detached before the release (2 each): none of the popup's session's requests reached the
-  site, and its main frame ended with `net::ERR_ABORTED`.
-- Workers in targets of their own (the same run, 3 popups). A shared worker's script request goes
-  through the session of the document that makes it: the popup's hold held it (3 of 3), the opener's
-  `Fetch` held the opener's (3 of 3). A worker's own requests go through the worker's own target, which no
-  hold and no client session of the bridge pauses: the opener's `Fetch` did not pause the fetch of the
-  opener's shared worker (3 of 3), and a service worker that the opener registered fetched its script and
-  sent its install request about 1 s before the release (3 of 3). A registration from the popup's
-  `about:blank` failed (3 of 3).
+  the first request of a `noopener` popup.
 
 **The daemon and the relay.**
 
@@ -2758,8 +2730,7 @@ blocked by its own list (C5; the per-scope design, sections 4 and 5).
   no second retry); and one when the retry starts no request. The packed agent has no
   `declarativeNetRequestFeedback` permission (`onRuleMatchedDebug` works only unpacked), so the
   signal of "no request" comes from `webNavigation`: no main-frame `onBeforeNavigate` of the URL
-  within `RETRY_START_MS = 1000` of the `tabs.reload`, or an `onErrorOccurred` with another error
-  (not the hold's own `net::ERR_ABORTED` when it fails the retry's request: the host is on the list).
+  within `RETRY_START_MS = 1000` of the `tabs.reload`, or an `onErrorOccurred` with another error.
   An `onBeforeNavigate` that comes after `RETRY_START_MS` gives a false `blocked` notice; the
   notice does not stop that navigation. "Blocked again" is a second `ERR_BLOCKED_BY_CLIENT` of the
   reload's own navigation, not of a later one.
@@ -2774,8 +2745,7 @@ blocked by its own list (C5; the per-scope design, sections 4 and 5).
   block). While the eager attach is on, the receiver also holds the `tabs.onCreated` event of a
   popup whose hold is on (`"held":true`; a popup with `"held":false` gets its event when the eager
   attach ends, as above). That hold ends at the first of: the popup's first document request is
-  allowed (the hold pauses a document request of its top frame; a popup's other held requests do
-  not count); the retry's request is in the hold; the decision to send `blocked`
+  allowed (the hold pauses it); the retry's request is in the hold; the decision to send `blocked`
   (a host off the list, a popup of no scope, a request that is not a GET, a retry that is blocked
   again, a retry that starts no request); a main-frame commit with no network request (a `blob:`
   URL, a worker's page; not an

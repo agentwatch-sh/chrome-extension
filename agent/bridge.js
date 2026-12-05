@@ -17,7 +17,7 @@
 import { ACT_MARK, NOT_AGENT_DOWNLOAD, NOT_AGENT_WINDOW } from "./act.js";
 import { call } from "./attach.js";
 import { FETCH_MARK } from "./fetch-window.js";
-import { covers, normalizeEntry } from "./lib/domains.js";
+import { normalizeEntry } from "./lib/domains.js";
 import { receiver } from "./receiver.js";
 import { NOT_AGENT_TAB } from "./removals.js";
 import { isScope } from "./scopes.js";
@@ -59,13 +59,14 @@ const isMethod = (m) => typeof m === "string" && m.length > 0 && (!m.startsWith(
 // <scheme>://<host>/* or <scheme>://<host>:<port>/*, the scheme http, https or
 // *, the host (with or without "*.") a normalized C5 host that a list of the
 // last applied set_scopes covers (any list: the receiver does not know which
-// scope calls), the port 1 to 65535.
-function patternFits(p, domains) {
+// scope calls), or with a repo-shaped one a host of the public class (C4, the
+// repo profiles), the port 1 to 65535.
+function patternFits(p, reference) {
   const m = typeof p === "string" ? /^(\*|https?):\/\/(\*\.)?([a-z0-9.-]+)(?::(\d{1,5}))?\/\*$/.exec(p) : null;
   if (m === null) return false;
   if (m[4] !== undefined && (Number(m[4]) < 1 || Number(m[4]) > 65535)) return false;
   const host = normalizeEntry(m[3]);
-  return host.ok && host.entry === m[3] && domains.some((d) => covers(d, m[3]));
+  return host.ok && host.entry === m[3] && reference !== null && reference.settingCovers(m[3], m[2] !== undefined);
 }
 
 const KINDS = {
@@ -93,9 +94,9 @@ const KINDS = {
   windowUpdate: (a) =>
     isObj(a) && Object.keys(a).length > 0 && onlyKeys(a, ["left", "top", "width", "height", "state", "focused"]) &&
     optional(a, "focused", isBool) && ["left", "top", "width", "height"].every((k) => optional(a, k, Number.isInteger)),
-  contentDetails: (a, domains) =>
+  contentDetails: (a, reference) =>
     isObj(a) && onlyKeys(a, ["primaryPattern", "setting"]) && ["allow", "block"].includes(a.setting) &&
-    patternFits(a.primaryPattern, domains),
+    patternFits(a.primaryPattern, reference),
   // bridge.mergeGuard (C10, board ab-v16.99): {"hosts":[<C5 host>...],"tabs":[<tabId>...]}.
   mergeGuard: (a) =>
     isObj(a) && onlyKeys(a, ["hosts", "tabs"]) && Array.isArray(a.hosts) && a.hosts.length <= MAX_GUARD_HOSTS &&
@@ -256,9 +257,9 @@ export const OPS = Object.freeze({
   "bridge.mergeGuard": op(["mergeGuard"], 1, (c, [g]) => c.r.rules.setGuard(g.hosts, g.tabs.filter((t) => c.att.isBridgeTab(t) && !c.r.map.wasFetch(t))), { nullResult: true }),
 });
 
-function argsFit(spec, args, domains) {
+function argsFit(spec, args, reference) {
   if (!Array.isArray(args) || args.length < spec.required || args.length > spec.kinds.length) return false;
-  return args.every((a, i) => KINDS[spec.kinds[i]](a, domains));
+  return args.every((a, i) => KINDS[spec.kinds[i]](a, reference));
 }
 
 // The tabId and the names that the relay needs for its default action on an
@@ -313,7 +314,7 @@ export class Bridge {
     if (!spec) return Promise.reject(new Error("unknown op"));
     const args = Object.hasOwn(req, "args") ? req.args : [];
     const reference = this.#r.map.reference;
-    if (!argsFit(spec, args, reference ? reference.union() : []) || (spec.pair && !spec.pair(args))) return Promise.reject(new Error("bad args"));
+    if (!argsFit(spec, args, reference ?? null) || (spec.pair && !spec.pair(args))) return Promise.reject(new Error("bad args"));
     const wait = Object.hasOwn(req, "wait") ? req.wait : spec.wait;
     if (!Number.isInteger(wait) || wait < 1 || wait > WAIT_MAX_MS) return Promise.reject(new Error("bad wait"));
     const refused = spec.tab ? spec.tab(this.#ctx, args) : null;
