@@ -33,7 +33,6 @@ names and counts, and the server compares the two sides in memory.
   `hold`.
 - `OPENER_TRIALS` (default 5): the popups of the case `popup_opener` for each state of the eager
   attach.
-- `POPUP_TRIALS` (default 3): the popups of each kind in the case `popup_hold`.
 
 ## Two rules: no orphans, one harness at a time
 
@@ -257,53 +256,6 @@ a tab of Ctrl+N had no `openerId` (3 of 3 each, a local web page active), while 
 (`chrome.tabs.duplicate`, a middle-click on Back, Forward or Reload) named its source's opener, and
 every entry of its history was a `reload` entry (9 of 9, with Ctrl+Shift+T); no history entry of
 14 popups of 7 kinds was. C10 gives the rows.
-
-## The hold of a popup: the case `popup_hold`
-
-The case `popup_hold` (C10, the hold of a new tab; receiver 0.3.19) adds `s1.localhost` and
-`s2.localhost` to the lists and opens `www.s1.localhost/popup-opener`, whose script opens popups of
-the kinds of the spike of 2026-12-04: `window.open` as a popup and as a tab, `window.open("")`, a
-popup of `www.s2.localhost`, each with the opener's script into its `about:blank` (a beacon, a fetch,
-an image, an inline script's beacon, a frame, a frame in a frame, a `srcdoc` frame, a frame of
-`www.s2.localhost`, a dedicated worker and a `blob:` worker), then `noopener` and a `target=_blank`
-link. Then popups whose opener goes: an opener tab that calls `window.close()` right after
-`window.open` (when Chrome keeps it, the driver closes it), and a frame that opens the popup on a click (`Input.dispatchMouseEvent`) and removes itself at once. The
-kind `workers` also starts a shared worker and a service worker, from the popup's `about:blank` and
-from the opener. The popup's own page sends a beacon, a fetch and an image. Each request's path
-names its trial and its kind (`/m/<trial>/<what>`). As agent-browser's guard does, the opener's own
-session holds `Fetch` for every type; the driver continues its paused requests after the popup's
-release. The case checks:
-
-- each popup that its opener can reach is attached and held, and each of its requests reaches the
-  site only after `bridge.release`; no hold event reaches the relay;
-- each `noopener` popup and popup of a link is attached, and its page loads (the details count the
-  requests that left before the hold was on);
-- each popup whose opener goes is attached and held, and each request of its own session reaches
-  the site only after the release;
-- the shared worker's and the service worker's requests: a measurement, in the details;
-- a popup with no release (`HOLD_MAX_MS`) and a popup that the driver detaches before the release:
-  no request of the popup's own session reaches the site.
-
-`<run>/popup-hold.json` holds the rows. The case `hold` checks too that `HOLD_MAX_MS` fails a
-`window.open` popup's held request, and lets a tab with no opener load.
-
-Run of 2026-12-04 on the Linux server, Chromium 156.0.8078.129, the unpacked receiver 0.3.19 of the
-branch, `HOLD_TRIALS=5 POPUP_TRIALS=3`, `run.sh up`, `run.sh test <run> link agent_old_state hold
-popup_hold popup_opener`, `run.sh down` (`LIVE_DISPLAY=150`, under the shared heavy lock): **23
-checks, 22 passed**. The one failure is the `link` case's hello check (the feature `blanket`, above).
-`popup_hold`: 12 of 12 popups that the opener can reach had every request held, 94 of 94 of the
-popup's session (the frames of each kind, the dedicated and `blob:` workers, the document's requests)
-and 39 of 39 of the opener's; 24 of 24 requests of 6 `noopener` and link popups came after the release
-(the static rule 1 blocked each first request, and the retry's reload was held); 54 of 54 of the
-popups whose opener goes. Chrome did not close the opener tab that called `window.close()` (a tab that
-no script opened), so the driver closed it 2 s later. The kind `workers`: the scripts of the shared
-workers waited for the release (3 of 3 from the popup, 3 of 3 from the opener), the fetch of the
-opener's shared worker passed the opener's `Fetch` unpaused (3 of 3), the opener's service worker sent
-its script request and its install request about 1 s before the release (3 of 3), and a registration
-from the popup's `about:blank` failed (3 of 3). With no release and with a detach (2 each), no request
-of the popup's session reached the site, and the main frame ended with `net::ERR_ABORTED`. `hold`: 5
-of 5 `window.open` popups with no release never reached the site, and 2 of 2 blank tabs with no
-release loaded 5000 ms after `tabs.onCreated`.
 
 ## Run it with Google Chrome 157
 

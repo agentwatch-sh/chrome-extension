@@ -386,14 +386,6 @@ export class Popups {
     return p.block.method === "GET" && this.#methodFor(p.tabId, p.block.url) === "GET";
   }
 
-  // The hold failed a document request of the tab's top frame (hold.js; its
-  // net::ERR_ABORTED comes later): a retry's request that the hold fails
-  // sends no notice. DNR did not block it: its host is on the tab's list.
-  holdFailed(tabId) {
-    const p = this.#popups.get(tabId);
-    if (p && (p.phase === "reloaded" || p.phase === "started")) this.#over(p);
-  }
-
   // A main-frame error that is not ERR_BLOCKED_BY_CLIENT: the reload started
   // no request (a POST that Chrome does not send again).
   error(d) {
