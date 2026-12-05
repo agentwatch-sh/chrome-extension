@@ -211,22 +211,24 @@ export function publicAllowRules(id, tabIds, exclude = []) {
 export function publicBlockRule(tabIds, exclude = []) {
   return { id: PUBLIC_BLOCK_RULE_ID, priority: PUBLIC_BLOCK_PRIORITY, action: { type: "block" }, condition: { regexFilter: publicBlockFilter(exclude), resourceTypes: [...ALL_TYPES], tabIds: [...tabIds] } };
 }
-export function publicRules(id, tabIds, exclude = []) {
-  return [...publicAllowRules(id, tabIds, exclude), publicBlockRule(tabIds, exclude)];
-}
 
 // Every "*" scope of one model has the exclude of one set_scopes.
-function publicBlockOf(model) {
+function publicBlockOf(model, old, keep) {
   const tabIds = [];
-  let exclude = [];
+  let exclude = null;
   for (const name of [...model.keys()].sort()) {
     const m = model.get(name);
     if (!isPublicList(m.entries)) continue;
     tabIds.push(...m.tabIds);
     exclude = m.entries.exclude;
   }
-  return tabIds.length > 0 ? publicBlockRule(tabIds, exclude) : null;
+  if (old !== null) {
+    const seen = new Set(tabIds);
+    for (const id of old.tabIds) if (!seen.has(id) && keep(id)) tabIds.push(id);
+  }
+  return tabIds.length > 0 ? { tabIds, exclude: exclude ?? old.exclude } : null;
 }
+const blockRuleOf = (spec) => publicBlockRule(spec.tabIds, spec.exclude);
 
 // C6, the import's rules: its domain in the restore tab, whatever the lists hold.
 export function importRules(domain, tabId) {
@@ -348,7 +350,8 @@ export class SessionRules {
   #chain = Promise.resolve();
   #ids = new Map(); // list name -> the id of its first scope rule, for the rules in force
   #rule8 = false; // rule 8 is in force
-  #rule91 = null; // rule 91 in force (JSON), or null
+  #rule91 = null; // {tabIds, exclude} of rule 91 in force, or null
+  #keep91; // (tabId) => a tab of rule 91 that no "*" scope holds now stays in it (C5, the sweep: until it closes)
   #dirty = false; // after a failed update: the next change is a full replace
   #unknown = false; // the start's removal failed: a full replace removes every rule of the scheme first
   #importing = false; // rules 6 and 7 of a running import are (or may be) in force
@@ -363,12 +366,13 @@ export class SessionRules {
   #floorKey = null; // the floor rule in force (JSON), or null when it is not known to be in force
   #floorStarted = false; // the worker's start wrote the floor (or tried): before it, only the start writes it
 
-  constructor(chrome, model, clock = { setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (h) => clearTimeout(h) }, marked = () => [], floorMarked = () => []) {
+  constructor(chrome, model, clock = { setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (h) => clearTimeout(h) }, marked = () => [], floorMarked = () => [], keep91 = () => false) {
     this.#chrome = chrome;
     this.#model = model;
     this.#clock = clock;
     this.#marked = marked;
     this.#floorMarked = floorMarked;
+    this.#keep91 = keep91;
   }
 
   // The floor's rules now, 9 and 89: their hosts, and the tabs that each
@@ -519,8 +523,8 @@ export class SessionRules {
       add.push(...scopeRules(id, entries, tabIds));
       id += 2;
     }
-    const block = publicBlockOf(model);
-    if (block !== null) add.push(block);
+    const block = publicBlockOf(model, this.#rule91, this.#keep91);
+    if (block !== null) add.push(blockRuleOf(block));
     const marked = this.#marked();
     if (marked.length > 0) add.push(markedRule(marked));
     const remove = new Set(this.#inForce());
@@ -547,7 +551,7 @@ export class SessionRules {
     await this.#update({ removeRuleIds: [...remove], addRules: add });
     this.#ids = ids;
     this.#rule8 = marked.length > 0;
-    this.#rule91 = block === null ? null : JSON.stringify(block);
+    this.#rule91 = block;
     this.#dirty = false;
     this.#unknown = false;
     return add.length;
@@ -577,17 +581,16 @@ export class SessionRules {
       ids.set(name, id);
       add.push(...scopeRules(id, m.entries, m.tabIds));
     }
-    const block = publicBlockOf(model);
-    const rule91 = block === null ? null : JSON.stringify(block);
-    if (rule91 !== this.#rule91) {
+    const block = publicBlockOf(model, this.#rule91, this.#keep91);
+    if (JSON.stringify(block) !== JSON.stringify(this.#rule91)) {
       if (this.#rule91 !== null) remove.push(PUBLIC_BLOCK_RULE_ID);
-      if (block !== null) add.push(block);
+      if (block !== null) add.push(blockRuleOf(block));
     }
     if (remove.length === 0 && add.length === 0) return;
     await this.#update({ removeRuleIds: remove, addRules: add });
     this.#ids = ids;
     this.#rule8 = rule8;
-    this.#rule91 = rule91;
+    this.#rule91 = block;
   }
 
   // The lowest pair of ids that no list of ids holds.
@@ -604,19 +607,22 @@ export class SessionRules {
   }
 
   // One updateSessionRules call; it is all or nothing. A failure fails
-  // closed: a remove-only call takes every scope rule and rule 8 out (if that
-  // fails too, old rules can stay), and every later change is a full replace
-  // until one succeeds. The map and the marks stay.
+  // closed: one call takes every scope rule and rule 8 out and keeps rule 91
+  // for each tab that had it or that the model gives "*" (if that fails too,
+  // old rules can stay), and every later change is a full replace until one
+  // succeeds. The map and the marks stay.
   async #update(details) {
     try {
       await this.#dnr.updateSessionRules(details);
     } catch (e) {
       this.#dirty = true;
+      // Static rules 1 and 3 block no subresource and no WebSocket: only rule 91 keeps a "*" tab from a local name.
+      const block = publicBlockOf(this.#model(), this.#rule91, () => true);
       try {
-        await this.#dnr.updateSessionRules({ removeRuleIds: this.#inForce() });
+        await this.#dnr.updateSessionRules({ removeRuleIds: this.#inForce(), ...(block === null ? {} : { addRules: [blockRuleOf(block)] }) });
         this.#ids = new Map();
         this.#rule8 = false;
-        this.#rule91 = null;
+        this.#rule91 = block;
       } catch {
         // Old rules can stay in force: the closing rule still runs.
       }

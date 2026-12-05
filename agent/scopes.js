@@ -159,14 +159,15 @@ export function parseScopes(msg) {
   }
   const scopes = {};
   // A "*" applies only for a local scope of a blanket-shaped object with a
-  // good exclude (absent: none); else it counts 1 and applies as null.
+  // good exclude (absent: none), or of a repo-shaped one with a good exclude;
+  // else it counts 1 and applies as null.
   const blanket = isObj(m.lists) && Object.keys(m.lists).length === 0 && m.default === null
     && (!Object.hasOwn(m, "operator") || m.operator === null) && isObj(m.scopes) && Object.keys(m.scopes).length === 1
     && (!Object.hasOwn(m, "exclude") || goodExclude(m.exclude));
   // C4, the repo profiles.
   const repo = isObj(m.lists) && Object.keys(m.lists).length === 0 && m.default === null && m.operator === ANY
     && isObj(m.scopes) && Object.keys(m.scopes).length >= 1 && Object.entries(m.scopes).every(([s, v]) => isName(s) && v === PUBLIC)
-    && (!Object.hasOwn(m, "exclude") || goodExclude(m.exclude));
+    && Object.hasOwn(m, "exclude") && goodExclude(m.exclude);
   let star = false;
   if (isObj(m.scopes)) {
     for (const [scope, v] of Object.entries(m.scopes)) {

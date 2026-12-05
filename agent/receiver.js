@@ -69,7 +69,8 @@ export class Receiver {
       now: () => this.clock.now(),
     };
     this.map = new TabMap(chrome, clock);
-    this.rules = new SessionRules(chrome, () => this.#model(), clock, () => (this.map.current.operator === ANY ? this.map.marked() : []), () => this.map.marked());
+    this.rules = new SessionRules(chrome, () => this.#model(), clock, () => (this.map.current.operator === ANY ? this.map.marked() : []), () => this.map.marked(),
+      (tabId) => this.map.isOrphan(tabId) || (this.map.has(tabId) && this.listName(this.map.scopeOf(tabId)) === null));
     // The merge guard's floor (C5): a tab that leaves the bridge leaves its guard first.
     this.att.onUnguard = (tabIds) => this.rules.unguard(tabIds);
     this.removals = new Removals(chrome, { att: this.att, map: this.map, clock });

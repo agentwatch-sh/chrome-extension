@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { FEATURES } from "../agent/link.js";
 import * as scopes from "../agent/scopes.js";
 import * as dnr from "../agent/dnr.js";
+import { NEW_TAB_URL } from "../agent/receiver.js";
 import { flush, startReceiver } from "./receiver-harness.mjs";
 
 const read = (p) => JSON.parse(readFileSync(new URL(p, import.meta.url), "utf8"));
@@ -20,8 +21,13 @@ const STAR_BOX = { lists: {}, scopes: { "web-blanket": "*" }, default: null, ope
 const blank = (id) => ({ id, windowId: 1, url: "about:blank" });
 const rule = (s, id) => noFloor(s.f.sessionRules_).find((r) => r.id === id);
 const ids = (s) => noFloor(s.f.sessionRules_).map((r) => r.id).sort((a, b) => a - b);
-const pair = (id, tabIds) => dnr.publicRules(id, tabIds, BOX).slice(0, 2);
-const block = (tabIds) => dnr.publicRules(100, tabIds, BOX)[2];
+const pair = (id, tabIds) => dnr.publicAllowRules(id, tabIds, BOX);
+const block = (tabIds) => dnr.publicBlockRule(tabIds, BOX);
+// n "*" scopes, each with one open tab (1000 + i).
+const many = (n) => {
+  const names = Array.from({ length: n }, (_, i) => `md-${String(i).padStart(3, "0")}`);
+  return { names, tabs: names.map((_, i) => blank(1000 + i)), tabIds: names.map((_, i) => 1000 + i), copy: Object.fromEntries(names.map((name, i) => [`tab:${1000 + i}`, name])) };
+};
 
 test("the hello names the feature repo_scopes, as hello.json does", () => {
   assert.ok(FEATURES.includes("repo_scopes"), "FEATURES has repo_scopes");
@@ -45,7 +51,8 @@ test("a repo-shaped set_scopes (no list, no default, the operator's \"*\", local
   const { exclude, ...noExclude } = REPO;
   assert.equal(exclude.length, 2);
   const absent = scopes.parseScopes(noExclude);
-  assert.deepEqual([absent.listOf("md-lead"), absent.refused, [...absent.exclude]], ["*", 0, []], "an absent exclude excludes no more name (C4)");
+  assert.deepEqual([absent.listOf("md-lead"), absent.listOf("md-worker-2"), absent.refused], [null, null, 2], "C11: a good exclude; an absent one fails closed");
+  assert.ok(S.cases.some((c) => c.in.operator === "*" && !Object.hasOwn(c.in, "exclude") && Object.values(c.in.scopes).includes("*") && c.refused > 0), "scopes.json has the repo shape with no exclude");
   assert.ok(S.cases.some((c) => c.in.operator === "*" && Object.keys(c.applies.scopes).length > 1 && c.refused === 0 && Object.values(c.applies.scopes).every((l) => l === "*")), "scopes.json has a repo-shaped object");
 });
 
@@ -63,6 +70,7 @@ test("every other \"*\" stays as C4 says: in a mixed object each \"*\" counts 1 
     ["the operator a list name", repo(["md-lead", "md-worker-2"], { operator: "md" }), 2],
     ["a bad exclude", repo(["md-lead", "md-worker-2"], { exclude: ["box.example.net."] }), 2],
     ["exclude not a list", repo(["md-lead", "md-worker-2"], { exclude: "box" }), 2],
+    ["no exclude", (({ exclude: _, ...m }) => m)(REPO), 2],
   ];
   for (const [why, msg, refused] of cases) {
     const set = scopes.parseScopes(msg);
@@ -145,29 +153,33 @@ test("the sweep of one of two \"*\" scopes: its tabs close, its two rules go and
   });
   await s.set(REPO);
   assert.deepEqual(ids(s), [91, 100, 101, 102, 103]);
+  const mark = s.f.calls.length;
   const res = await s.set(repo(["md-lead"]));
   assert.deepEqual(res, { rules: 3, closed: 2, refused: 0 });
+  // The set_scopes' rule update comes before the close: the swept tabs keep rule 91 until they close.
+  const [first] = s.f.calls.slice(mark).filter(([p]) => p === "declarativeNetRequest.updateSessionRules").map(([, [d]]) => d);
+  assert.deepEqual(first.addRules, [...pair(100, [7]), block([7, 8, 9])]);
   assert.deepEqual(s.f.tabs_.map((t) => t.id), [7, 3]);
-  assert.deepEqual(noFloor(s.f.sessionRules_), [...pair(100, [7]), block([7])]);
+  await flush();
+  assert.deepEqual(noFloor(s.f.sessionRules_), [...pair(100, [7]), block([7])], "a closed tab leaves rule 91");
   assert.ok(S.sweep.some((v) => v.in.operator === "*" && Object.values(v.in.scopes).includes("*") && v.closes.length > 0), "scopes.json has the sweep of one of two \"*\" scopes");
 });
 
-test("the rule ids for many \"*\" scopes: two for each scope from 100, the lowest free pair, one rule 91; 495 scopes fit Chrome's 1000 regex rules with the fetch window's 8", async () => {
-  const n = 495;
-  const names = Array.from({ length: n }, (_, i) => `md-${String(i).padStart(3, "0")}`);
-  const tabs = names.map((_, i) => blank(1000 + i));
-  const copy = Object.fromEntries(names.map((name, i) => [`tab:${1000 + i}`, name]));
+test("the rule ids for many \"*\" scopes: two for each scope from 100, the lowest free pair, one rule 91; at most 499 scopes with an open tab fit Chrome's 1000 regex rules, and with more than 495 the fetch window's rules do not", async () => {
+  const { names, tabs, tabIds, copy } = many(499);
   const s = await startReceiver({ tabs: [...tabs, blank(3)], copy });
   const res = await s.set(repo(names));
-  assert.equal(res.rules, 2 * n + 1);
+  assert.equal(res.rules, 2 * 499 + 1);
   const all = noFloor(s.f.sessionRules_);
-  assert.deepEqual(all.map((r) => r.id).filter((id) => id !== 91), Array.from({ length: 2 * n }, (_, i) => 100 + i));
-  assert.equal(all.filter((r) => r.id === 91).length, 1);
-  assert.equal(rule(s, 91).condition.tabIds.length, n);
-  // The fetch window's 8 regexFilters (rules 79 to 86) and rule 5's (dynamic) share Chrome's 1000 regex rules with them.
-  const regex = all.filter((r) => typeof r.condition.regexFilter === "string").length + 2 * dnr.REFUSED_ADDRESSES.length + 1;
-  assert.equal(regex, 1000, "495 \"*\" scopes with an open tab fill the regex rules; one more does not fit");
+  assert.deepEqual(all.map((r) => r.id).filter((id) => id !== 91), Array.from({ length: 2 * 499 }, (_, i) => 100 + i));
+  assert.deepEqual(rule(s, 91), block(tabIds));
   assert.ok(all.length + 86 <= 5000, "inside MAX_NUMBER_OF_SESSION_RULES with every other session rule");
+  await assert.rejects(s.r.rules.setFetch([3]), /regex/, "499 scopes: the fetch window's 8 do not fit");
+  await s.set(repo(names.slice(0, 496)));
+  await assert.rejects(s.r.rules.setFetch([3]), /regex/, "496 scopes: they still do not fit");
+  await s.set(repo(names.slice(0, 495)));
+  assert.equal((await s.r.rules.setFetch([3])).length, 11, "495 scopes: they fit");
+  await s.r.rules.removeFetch();
   // A closed tab frees its scope's pair; the scope's next tab takes the lowest free pair.
   s.f.tabs_ = s.f.tabs_.filter((t) => t.id !== 1010);
   s.f.chrome.tabs.onRemoved.fire(1010, { windowId: 1, isWindowClosing: false });
@@ -176,4 +188,23 @@ test("the rule ids for many \"*\" scopes: two for each scope from 100, the lowes
   const created = (await s.answer({ id: "m", op: "tabs.create", args: [{ url: "about:blank" }, "md-010"] })).data.id;
   await flush();
   assert.deepEqual(rule(s, 120).condition.tabIds, [created], "the lowest free pair");
+});
+
+test("a rule update past Chrome's regex limit fails closed: the allow rules and rule 8 go, and rule 91 stays for every \"*\" tab", async () => {
+  const { names, tabs, tabIds, copy } = many(500);
+  const s = await startReceiver({ tabs: [...tabs, blank(3)], copy });
+  s.f.regexLimit_ = 2000;
+  await s.set(repo(names));
+  // The operator's own tab at Chrome's New Tab page gets rule 8 (the operator's "*").
+  s.f.chrome.tabs.onCreated.fire({ id: 20, windowId: 1, index: 0, active: true, url: "", pendingUrl: NEW_TAB_URL });
+  await flush();
+  assert.deepEqual(rule(s, dnr.MARKED_RULE_ID).condition.tabIds, [20]);
+  s.f.regexLimit_ = 1000;
+  await assert.rejects(s.set(repo(names)), /regex/);
+  assert.deepEqual(noFloor(s.f.sessionRules_), [block(tabIds)], "only rule 91 is left, for each tab of a \"*\" scope");
+  // The next tab's update is a full replace, which fails again: rule 91 stays and takes the new tab.
+  const t = await s.answer({ id: "n", op: "tabs.create", args: [{ url: "about:blank" }, "md-000"] });
+  assert.equal(t.ok, false);
+  assert.deepEqual(ids(s), [91]);
+  assert.ok(tabIds.every((id) => rule(s, 91).condition.tabIds.includes(id)));
 });

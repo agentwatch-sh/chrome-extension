@@ -85,7 +85,7 @@ const blanketShape = (msg) => isObj(msg.lists) && Object.keys(msg.lists).length 
   && isObj(msg.scopes) && Object.keys(msg.scopes).length === 1 && goodExclude(msg.exclude);
 // The repo shape (C4, the repo profiles): the operator's "*", and one local scope or more, each with "*".
 const repoShape = (msg) => isObj(msg.lists) && Object.keys(msg.lists).length === 0 && msg.default === null && msg.operator === "*"
-  && isObj(msg.scopes) && Object.keys(msg.scopes).length > 0 && Object.entries(msg.scopes).every(([s, v]) => NAME.test(s) && v === "*") && goodExclude(msg.exclude);
+  && isObj(msg.scopes) && Object.keys(msg.scopes).length > 0 && Object.entries(msg.scopes).every(([s, v]) => NAME.test(s) && v === "*") && Array.isArray(msg.exclude) && goodExclude(msg.exclude);
 function applySetScopes(msg) {
   let refused = 0;
   const lists = {};
@@ -2412,10 +2412,10 @@ test("the blanket profile (board ab-4wh): C4's part states the feature blanket, 
     "A main frame or a frame of a host outside the class matches no allow rule of the tab, so static rules 1 and 3 block it.",
     "so a service worker of a public site that a tab of `\"*\"` showed goes at a removal: a stated limit.",
   ]) assert.ok(says(C5, t), `C5 says: ${t.slice(0, 100)}`);
-  const { PUBLIC_NOT, publicRules, PUBLIC_BLOCK_RULE_ID } = await import("../agent/dnr.js");
+  const { PUBLIC_NOT, publicAllowRules, publicBlockRule, PUBLIC_BLOCK_RULE_ID } = await import("../agent/dnr.js");
   const { MAX_EXCLUDE, MAX_EXCLUDE_CHARS } = await import("../agent/scopes.js");
   assert.deepEqual([...PUBLIC_NOT], ["localhost", "local", "internal", "home.arpa", "localdomain"]);
-  assert.deepEqual(publicRules(100, [7]).map((r) => [r.id, r.priority, r.action.type]), [[100, 2, "allow"], [101, 2, "allow"], [PUBLIC_BLOCK_RULE_ID, 3, "block"]]);
+  assert.deepEqual([...publicAllowRules(100, [7]), publicBlockRule([7])].map((r) => [r.id, r.priority, r.action.type]), [[100, 2, "allow"], [101, 2, "allow"], [PUBLIC_BLOCK_RULE_ID, 3, "block"]]);
   assert.equal(PUBLIC_BLOCK_RULE_ID, 91);
   assert.ok(MAX_EXCLUDE === 8 && MAX_EXCLUDE_CHARS === 512);
   // Today a "*" in scopes is no valid name, so an older receiver applies it as null (C4's rule for a value of scopes).
@@ -2437,22 +2437,25 @@ test("the repo profiles: C4's part states the feature repo_scopes, the repo shap
   for (const s of [
     "From stage 3 only agent-browser's service sends this shape, and only on a repo profile's link; the daemon never sends it.",
     'A receiver with this part has the feature `"repo_scopes"` in its hello\'s `features`. The hello line above and `test/vectors/hello.json` hold it.',
-    'Only a receiver whose hello has the feature `repo_scopes` takes it: a `set_scopes` with `lists` an empty object, `default` `null`, `operator` `"*"`, one local scope or more, each with `"*"`, and a good `exclude` or none (the blanket profile, above).',
+    'Only a receiver whose hello has the feature `repo_scopes` takes it: a `set_scopes` with `lists` an empty object, `default` `null`, `operator` `"*"`, one local scope or more, each with `"*"`, and a good `exclude` (the blanket profile, above).',
     'Each scope of the object is a local scope with `"*"` (the receiver\'s call, the smallest rule that C11 allows): an object that also holds a remote scope, a scope with `null` or a list name, or a name that matches neither of C11\'s patterns has no repo shape.',
     'The receiver applies C4\'s rule of `"*"` to each of those scopes (the public host class minus `exclude`), with no count in `refused`, and its check of a content setting\'s host takes a host of the class (C10, `contentDetails`).',
     'Every other `"*"` stays as C4 says: outside the blanket shape and the repo shape, it counts 1 in `refused` and applies as `null`',
     "The blanket shape stays as the blanket profile says.",
     'C5\'s public rules hold for each `"*"` scope: two allow rules of its own, and one block rule 91 for the tabs of all of them.',
-    'The shared vectors: `test/vectors/scopes.json` holds a repo-shaped object, two objects of the repo shape with one more scope that fail closed, and the sweep of one of two `"*"` scopes, and `test/vectors/hello.json` the feature.',
+    'The shared vectors: `test/vectors/scopes.json` holds a repo-shaped object, three objects that fail closed (one more scope with `null`, a remote scope\'s `"*"`, no `exclude`), and the sweep of one of two `"*"` scopes, and `test/vectors/hello.json` the feature.',
   ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
   assert.ok(says(C4, "The repo profiles (below) add one more shape, for a receiver with the feature `repo_scopes`."));
   for (const t of [
     'Rule 91 is one rule, also when several scopes have `"*"` (a repo-shaped `set_scopes`: C4, the repo profiles): its pattern comes only from the object\'s `exclude`, which is one for each `set_scopes`, and it comes with the first tab of a `"*"` scope and goes with the last.',
     'Each `"*"` scope keeps its own two allow rules, with its own ids of the scope rules.',
-    'A sweep (a new `set_scopes` that leaves a `"*"` scope out) removes that scope\'s two allow rules, and its tabs leave rule 91.',
-    'at most 495 `"*"` scopes with an open tab fit in Chrome\'s 1000 regex rules; past that the rule update fails, and the receiver fails closed',
+    'A sweep (a new `set_scopes` that leaves a `"*"` scope out) removes that scope\'s two allow rules; its tabs stay in rule 91 until they close.',
+    'The limit: Chrome takes at most 1000 rules with a `regexFilter`: rule 91, the two allow rules of each `"*"` scope with an open tab, and the fetch window\'s 8 while it is open. So at most 499 such scopes fit, and with more than 495 the write of a fetch window\'s rules fails; past 499 the rule update fails, and the receiver fails closed',
+    'Two limits, stated plainly: a popup of a `"*"` tab joins rule 91 only with its rule update (C10, each tab\'s scope), so a request that its opener\'s script makes from the popup\'s `about:blank` before that update is not blocked; and a request with no tab (a service worker or a shared worker) matches no `tabIds`, so rule 91 never blocks it.',
+    'removes every scope rule and rule 8 in one call that keeps rule 91 for each tab that had it or whose scope has `"*"` (static rules 1 and 3 block no subresource and no WebSocket)',
   ]) assert.ok(says(C5, t), `C5 says: ${t.slice(0, 100)}`);
   assert.ok(!says(C5, "One scope at most has `\"*\"`"), "the old words of one \"*\" scope are gone");
+  assert.ok(!says(C5, "with a remove-only call"), "a failed update keeps rule 91");
   assert.ok(says(C10, "With a repo-shaped last applied `set_scopes` (C4, the repo profiles) it can also be a host of the public host class that is no name of `exclude` and under none, and with `*.` only when no name of `exclude` is under it."));
   // The hold of a new tab: the words of the receiver 0.3.18 (the document requests of the top frame), with no wide hold of a popup.
   for (const t of [
