@@ -219,9 +219,10 @@ frames, the channels, the parts and the messages stay, and the shim sends the sa
 stage 3, and on a box whose switch is off, the daemon is the party, as below.
 
 - receiver -> daemon:
-  `{"t":"hello","v":2,"version":"<manifest version>","channels":["main","bridge"],"features":["scopes","act","fetch","pay","blanket"]}`
+  `{"t":"hello","v":2,"version":"<manifest version>","channels":["main","bridge"],"features":["scopes","act","fetch","pay","blanket","repo_scopes"]}`
   (`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the
-  card payment's pay act requests, below, and a local scope's `"*"` of the blanket profile, below);
+  card payment's pay act requests, below, a local scope's `"*"` of the blanket profile, below, and the repo shape of
+  the repo profiles, below);
   `{"t":"res","id":"<id>","ok":true,"data":{...}}` or `{"t":"res","id":"<id>","ok":false,"error":"<text>"}`
   (a res on the bridge channel also has `"ch":"bridge"`, and its `data` can also be a list or `null`:
   C10);
@@ -658,7 +659,8 @@ files. The receiver needs no change for the Mac.
   remote scope's, or one in an object of another shape) counts 1 in `refused` and applies as `null`, so a `"*"` that
   reaches a receiver of the shared profile by mistake fails closed. From stage 3 the service sends it only to such a
   receiver, and only on the blanket Chrome's link. A receiver without the feature applies `"*"` as `null` and counts it
-  in `refused` (it is no valid name), so the scope has no list and fails closed.
+  in `refused` (it is no valid name), so the scope has no list and fails closed. The repo profiles (below) add one more
+  shape, for a receiver with the feature `repo_scopes`.
 - The public host class. A host is of the class when it is a name of two labels or more, each label of `[a-z0-9_-]`
   (lowercase, punycode and with no trailing dot, as C5 writes an entry), whose last label holds a letter or `_`, and it
   is none of these: an IP literal (IPv4 in each form that Chrome's URL parser takes, such as `0x7f.1` or `2130706433`,
@@ -680,6 +682,33 @@ files. The receiver needs no change for the Mac.
   Local Network Access check covers a public page's subresource requests to loopback and private ranges.
 - The shared vectors: `test/vectors/scopes.json` holds objects with `"*"` (also a remote scope's) and a sweep with
   `"*"`, and `test/vectors/hello.json` the feature.
+
+**The repo profiles (the receiver 0.3.20).** The design is agent-browser
+`docs/superpowers/specs/2026-12-04-per-repo-profiles-design.md`, sections 4.3 and 11 (11.9, O6), and agent-browser
+`docs/contracts/C11.md`, the repo profiles, "The receiver's part". Each repo has an agent Chrome of its own (its
+profile), with its own receiver and its own native link, and a local scope there opens any host of the public host
+class (the blanket profile, above). The receiver keeps each tab's scope (C10, each tab's scope), so each session of the
+repo stays a scope of its own, each with `"*"`. From stage 3 only agent-browser's service sends this shape, and only on
+a repo profile's link; the daemon never sends it.
+
+- The feature. A receiver with this part has the feature `"repo_scopes"` in its hello's `features`. The hello line
+  above and `test/vectors/hello.json` hold it. A receiver without it applies each `"*"` of the repo shape as `null` and
+  counts it in `refused`, so the scopes fail closed.
+- The repo shape. Only a receiver whose hello has the feature `repo_scopes` takes it: a `set_scopes` with `lists` an
+  empty object, `default` `null`, `operator` `"*"`, one local scope or more, each with `"*"`, and a good `exclude` or
+  none (the blanket profile, above). Each scope of the object is a local scope with `"*"` (the receiver's call, the
+  smallest rule that C11 allows): an object that also holds a remote scope, a scope with `null` or a list name, or a
+  name that matches neither of C11's patterns has no repo shape. The receiver applies C4's rule of `"*"` to each of
+  those scopes (the public host class minus `exclude`), with no count in `refused`, and its check of a content
+  setting's host takes a host of the class (C10, `contentDetails`). The marked tabs have the `operator` value `"*"`
+  (rule 8), as before.
+- Every other `"*"` stays as C4 says: outside the blanket shape and the repo shape, it counts 1 in `refused` and applies
+  as `null`, for example a remote scope's `"*"`, or a `"*"` in an object with a list, with a `default` that is not
+  `null`, or with a bad `exclude`. The blanket shape stays as the blanket profile says.
+- C5's public rules hold for each `"*"` scope: two allow rules of its own, and one block rule 91 for the tabs of all of
+  them.
+- The shared vectors: `test/vectors/scopes.json` holds a repo-shaped object, two objects of the repo shape with one
+  more scope that fail closed, and the sweep of one of two `"*"` scopes, and `test/vectors/hello.json` the feature.
 
 ### C5. The allowlist and the block
 
@@ -771,14 +800,20 @@ files. The receiver needs no change for the Mac.
     path: so no IPv4 literal (Chrome's URL parser writes each IPv4 form in dotted decimal) and no IPv6 literal
     (`[...]`). The excluded domains take out each name under them too. And the block rule (review M1): session rule id
     91, priority 3, `{"type":"block"}`, `regexFilter` `publicBlockFilter(exclude)` (`agent/dnr.js`), every resource type
-    (the main frame among them), `tabIds` = the tabs of the scope. Its pattern, as the fetch window's pattern of local
-    names: a scheme, a userinfo part, any names before, then `localhost`, `local`, `internal`, `home.arpa`,
+    (the main frame among them), `tabIds` = the tabs of each `"*"` scope. Its pattern, as the fetch window's pattern of
+    local names: a scheme, a userinfo part, any names before, then `localhost`, `local`, `internal`, `home.arpa`,
     `localdomain` or a name of `exclude`, each with an optional trailing dot, then a port of digits or the path. So the
     block does not rest on how DNR reads a trailing dot in `excludedRequestDomains`, and it blocks each request of the
-    tab to such a name, also a subresource or a WebSocket. One scope at most has `"*"` (a blanket-shaped `set_scopes`),
-    so rule 91 is one rule; it comes and goes with the two allow rules. A main frame or a frame of a host outside the
-    class matches no allow rule of the tab, so static rules 1 and 3 block it. The guard, the closing rule and the sweep
-    judge such a tab by the same class (`isPublicHost` in `agent/scopes.js`). In the check of the worker removal (a
+    tab to such a name, also a subresource or a WebSocket. Rule 91 is one rule, also when several scopes have `"*"` (a
+    repo-shaped `set_scopes`: C4, the repo profiles): its pattern comes only from the object's `exclude`, which is one
+    for each `set_scopes`, and it comes with the first tab of a `"*"` scope and goes with the last. Each `"*"` scope
+    keeps its own two allow rules, with its own ids of the scope rules. A sweep (a new `set_scopes` that leaves a `"*"`
+    scope out) removes that scope's two allow rules, and its tabs leave rule 91. The limit: each of the two allow rules
+    and rule 91 has a `regexFilter`, so with the fetch window's 8 (and rule 5's) at most 495 `"*"` scopes with an open
+    tab fit in Chrome's 1000 regex rules; past that the rule update fails, and the receiver fails closed (a failed
+    `updateSessionRules`, below). A main frame or a frame of a host outside the class matches no allow rule of the tab,
+    so static rules 1 and 3 block it. The guard, the closing rule and the sweep judge such a tab by the same class
+    (`isPublicHost` in `agent/scopes.js`). In the check of the worker removal (a
     list that shrinks), the list of a `"*"` scope holds every host of the class minus its `exclude` names: a change
     from `"*"` to a list shrinks; a change from a list to `"*"` shrinks only when the list holds a host outside the
     class or under a name of `exclude`; a change of `exclude` shrinks when it gains a name. The worker removal itself
@@ -1733,7 +1768,9 @@ first document request of a new tab (below).
     `allow` or `block`. `primaryPattern` is `<scheme>://<host>/*` or `<scheme>://<host>:<port>/*`.
     `<scheme>` is `http`, `https` or `*`. `<host>` is a host that a list of the receiver's last
     applied `set_scopes` covers (C4, C5: any list, because the receiver does not know which scope
-    calls), with or without `*.` before it.
+    calls), with or without `*.` before it. With a repo-shaped last applied `set_scopes` (C4, the
+    repo profiles) it can also be a host of the public host class that is no name of `exclude` and
+    under none, and with `*.` only when no name of `exclude` is under it.
   - A new tab or window opens at `about:blank` only: it makes no request before its scope rule is in
     force (each tab's scope, below), and `debugger.sendCommand` sends no `Target.createTarget` (the
     kind `method`). So a bridge op never opens a site, a `chrome:`, `file:` or `javascript:` URL, or

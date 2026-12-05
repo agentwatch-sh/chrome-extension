@@ -80,7 +80,7 @@ test("publicRules: two allow rules (priority 2) and a block rule of the excluded
   assert.equal(block.condition.regexFilter, dnr.publicBlockFilter(BOX));
 });
 
-test("a \"*\" applies only in a blanket-shaped set_scopes (no list, no default, no operator, one scope) and with a good exclude; else it applies as null and counts", () => {
+test("a \"*\" applies only in a blanket-shaped set_scopes (no list, no default, no operator, one scope) and with a good exclude, or in a repo-shaped one; else it applies as null and counts", () => {
   const set = scopes.parseScopes(STAR_BOX);
   assert.equal(set.refused, 0);
   assert.equal(set.listOf("web-blanket"), "*");
@@ -97,7 +97,7 @@ test("a \"*\" applies only in a blanket-shaped set_scopes (no list, no default, 
   };
   assert.equal(refusedStar({ lists: { md: ["a.example"] }, scopes: { "web-blanket": "*" }, default: null, operator: null }, "a list"), 1);
   assert.equal(refusedStar({ lists: {}, scopes: { "web-blanket": "*", "md-lead": null }, default: null, operator: null }, "two scopes"), 1);
-  assert.equal(refusedStar({ lists: {}, scopes: { "web-blanket": "*" }, default: null, operator: "*" }, "the operator's *"), 1);
+  assert.equal(scopes.parseScopes({ lists: {}, scopes: { "web-blanket": "*" }, default: null, operator: "*" }).listOf("web-blanket"), "*", "the operator's * makes it the repo shape (C4, the repo profiles)");
   assert.equal(refusedStar({ lists: {}, scopes: { "web-blanket": "*" }, default: "md", operator: null }, "a default"), 1);
   assert.equal(refusedStar({ lists: {}, scopes: { "web-blanket": "*" }, operator: null }, "no default"), 2, "the missing default counts too");
   assert.equal(refusedStar({ lists: {}, scopes: { "linux/web-1": "*" }, default: null, operator: null }, "a remote scope"), 1);

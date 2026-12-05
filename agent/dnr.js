@@ -46,9 +46,10 @@
 //   gives it an opaque origin), so the main frame stays out: the tab's session
 //   always holds it. Priority 6; written with rule 9, in the same call.
 // - the public rules of a scope whose value is "*" (C4 and C5, the blanket
-//   profile; board ab-4wh.2): two allow rules with the scope rules' ids (main
-//   frames; frames and <object>/<embed>), and the block rule 91 (priority 3)
-//   for the excluded names with an optional trailing dot.
+//   profile and the repo profiles): for each such scope two allow rules with
+//   the scope rules' ids (main frames; frames and <object>/<embed>), and one
+//   block rule 91 (priority 3) over the tabs of every such scope, for the
+//   excluded names with an optional trailing dot.
 // Dynamic rule 5 sets Sec-Fetch-Site: none on the receiver's own top-level
 // requests. Dynamic rules 2 and 4 (one list for every tab, before part 1a)
 // are gone: the worker removes them at its start and at each set_scopes.
@@ -169,7 +170,7 @@ const FRAMES = ["sub_frame", "object"];
 // domain is on the tab's list, so a page of a listed site still loads its
 // frames from any host (O11). topDomains needs Chrome 141.
 export function scopeRules(id, entries, tabIds) {
-  if (isPublicList(entries)) return publicRules(id, tabIds, entries.exclude);
+  if (isPublicList(entries)) return publicAllowRules(id, tabIds, entries.exclude);
   return [
     { id, priority: 2, action: { type: "allow" }, condition: { requestDomains: [...entries], resourceTypes: MAIN, tabIds: [...tabIds] } },
     { id: id + 1, priority: 2, action: { type: "allow" }, condition: { topDomains: [...entries], resourceTypes: FRAMES, tabIds: [...tabIds] } },
@@ -185,10 +186,12 @@ export function scopeRules(id, entries, tabIds) {
 // minus the names of PUBLIC_NOT and of the object's exclude and every name
 // under them. And the block rule 91 (review M1), priority 3, every resource
 // type of those tabs: the same names, each also with a trailing dot, so the
-// block does not rest on how DNR reads a trailing dot. PUBLIC_RULES names
-// them in the model and in replaceLists: never "*", which is rule 8's name.
-// One scope at most has "*" (a blanket-shaped set_scopes), so rule 91 is one.
-export const PUBLIC_RULES = "*public";
+// block does not rest on how DNR reads a trailing dot. publicRulesName names
+// a scope's two allow rules in the model and in replaceLists: never "*",
+// which is rule 8's name, and never a list name (C11's scope pattern). Rule 91
+// is one rule for every "*" scope (C5, the public rules; the repo profiles):
+// one set_scopes has one exclude.
+export const publicRulesName = (scope) => "*public:" + scope;
 export const PUBLIC_BLOCK_RULE_ID = 91;
 export const PUBLIC_BLOCK_PRIORITY = 3;
 export const PUBLIC_HOST_FILTER = "^https?://([^/?#@]*@)?([a-z0-9_-]+\\.)+[a-z0-9_-]*[a-z_][a-z0-9_-]*\\.?(:[0-9]+)?/";
@@ -198,13 +201,31 @@ export function publicBlockFilter(exclude = []) {
   const names = [...PUBLIC_NOT, ...exclude].map((n) => n.replaceAll(".", "\\."));
   return `^[a-z]+://([^/?#@]*@)?([^/?#@:]*\\.)?(${names.join("|")})\\.?(:[0-9]+)?/`;
 }
-export function publicRules(id, tabIds, exclude = []) {
+export function publicAllowRules(id, tabIds, exclude = []) {
   const condition = (resourceTypes) => ({ regexFilter: PUBLIC_HOST_FILTER, excludedRequestDomains: [...PUBLIC_NOT, ...exclude], resourceTypes, tabIds: [...tabIds] });
   return [
     { id, priority: 2, action: { type: "allow" }, condition: condition(MAIN) },
     { id: id + 1, priority: 2, action: { type: "allow" }, condition: condition(FRAMES) },
-    { id: PUBLIC_BLOCK_RULE_ID, priority: PUBLIC_BLOCK_PRIORITY, action: { type: "block" }, condition: { regexFilter: publicBlockFilter(exclude), resourceTypes: [...ALL_TYPES], tabIds: [...tabIds] } },
   ];
+}
+export function publicBlockRule(tabIds, exclude = []) {
+  return { id: PUBLIC_BLOCK_RULE_ID, priority: PUBLIC_BLOCK_PRIORITY, action: { type: "block" }, condition: { regexFilter: publicBlockFilter(exclude), resourceTypes: [...ALL_TYPES], tabIds: [...tabIds] } };
+}
+export function publicRules(id, tabIds, exclude = []) {
+  return [...publicAllowRules(id, tabIds, exclude), publicBlockRule(tabIds, exclude)];
+}
+
+// Every "*" scope of one model has the exclude of one set_scopes.
+function publicBlockOf(model) {
+  const tabIds = [];
+  let exclude = [];
+  for (const name of [...model.keys()].sort()) {
+    const m = model.get(name);
+    if (!isPublicList(m.entries)) continue;
+    tabIds.push(...m.tabIds);
+    exclude = m.entries.exclude;
+  }
+  return tabIds.length > 0 ? publicBlockRule(tabIds, exclude) : null;
 }
 
 // C6, the import's rules: its domain in the restore tab, whatever the lists hold.
@@ -327,6 +348,7 @@ export class SessionRules {
   #chain = Promise.resolve();
   #ids = new Map(); // list name -> the id of its first scope rule, for the rules in force
   #rule8 = false; // rule 8 is in force
+  #rule91 = null; // rule 91 in force (JSON), or null
   #dirty = false; // after a failed update: the next change is a full replace
   #unknown = false; // the start's removal failed: a full replace removes every rule of the scheme first
   #importing = false; // rules 6 and 7 of a running import are (or may be) in force
@@ -497,6 +519,8 @@ export class SessionRules {
       add.push(...scopeRules(id, entries, tabIds));
       id += 2;
     }
+    const block = publicBlockOf(model);
+    if (block !== null) add.push(block);
     const marked = this.#marked();
     if (marked.length > 0) add.push(markedRule(marked));
     const remove = new Set(this.#inForce());
@@ -523,6 +547,7 @@ export class SessionRules {
     await this.#update({ removeRuleIds: [...remove], addRules: add });
     this.#ids = ids;
     this.#rule8 = marked.length > 0;
+    this.#rule91 = block === null ? null : JSON.stringify(block);
     this.#dirty = false;
     this.#unknown = false;
     return add.length;
@@ -544,7 +569,7 @@ export class SessionRules {
         continue;
       }
       const old = ids.get(name);
-      if (old !== undefined) remove.push(old, old + 1, ...(name === PUBLIC_RULES ? [PUBLIC_BLOCK_RULE_ID] : []));
+      if (old !== undefined) remove.push(old, old + 1);
       ids.delete(name);
       const m = model.get(name);
       if (!m || (!isPublicList(m.entries) && m.entries.length === 0) || m.tabIds.length === 0) continue;
@@ -552,10 +577,17 @@ export class SessionRules {
       ids.set(name, id);
       add.push(...scopeRules(id, m.entries, m.tabIds));
     }
+    const block = publicBlockOf(model);
+    const rule91 = block === null ? null : JSON.stringify(block);
+    if (rule91 !== this.#rule91) {
+      if (this.#rule91 !== null) remove.push(PUBLIC_BLOCK_RULE_ID);
+      if (block !== null) add.push(block);
+    }
     if (remove.length === 0 && add.length === 0) return;
     await this.#update({ removeRuleIds: remove, addRules: add });
     this.#ids = ids;
     this.#rule8 = rule8;
+    this.#rule91 = rule91;
   }
 
   // The lowest pair of ids that no list of ids holds.
@@ -566,9 +598,9 @@ export class SessionRules {
     return id;
   }
 
-  // The scope rules and rule 8 in force.
+  // The scope rules, rule 91 and rule 8 in force.
   #inForce() {
-    return [...[...this.#ids.values()].flatMap((id) => [id, id + 1]), ...(this.#ids.has(PUBLIC_RULES) ? [PUBLIC_BLOCK_RULE_ID] : []), ...(this.#rule8 ? [MARKED_RULE_ID] : [])];
+    return [...[...this.#ids.values()].flatMap((id) => [id, id + 1]), ...(this.#rule91 !== null ? [PUBLIC_BLOCK_RULE_ID] : []), ...(this.#rule8 ? [MARKED_RULE_ID] : [])];
   }
 
   // One updateSessionRules call; it is all or nothing. A failure fails
@@ -584,6 +616,7 @@ export class SessionRules {
         await this.#dnr.updateSessionRules({ removeRuleIds: this.#inForce() });
         this.#ids = new Map();
         this.#rule8 = false;
+        this.#rule91 = null;
       } catch {
         // Old rules can stay in force: the closing rule still runs.
       }

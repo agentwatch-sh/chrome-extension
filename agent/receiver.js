@@ -23,7 +23,7 @@
 // window). The act's work and the fetch's work run in one chain (serial).
 import { Act, NOT_AGENT_WINDOW } from "./act.js";
 import { attachments, call } from "./attach.js";
-import { PUBLIC_RULES, SessionRules } from "./dnr.js";
+import { publicRulesName, SessionRules } from "./dnr.js";
 import { FetchWindow } from "./fetch-window.js";
 import { Guard } from "./guard.js";
 import { Popups } from "./popups.js";
@@ -99,16 +99,16 @@ export class Receiver {
   #model() {
     const cur = this.map.current;
     const out = new Map();
-    const add = (name, tabId) => {
-      if (!out.has(name)) out.set(name, { entries: name === PUBLIC_RULES ? cur.publicList : cur.lists[name], tabIds: [] });
+    const add = (name, entries, tabId) => {
+      if (!out.has(name)) out.set(name, { entries, tabIds: [] });
       out.get(name).tabIds.push(tabId);
     };
     for (const [tabId, scope] of this.map.entries()) {
       if (this.#joining.has(tabId)) continue; // its scope rule waits for the act's rules
       const name = this.listName(scope);
-      if (name !== null) add(name, tabId);
+      if (name !== null) add(name, cur.entriesOf(scope), tabId);
     }
-    if (cur.operator !== null && cur.operator !== ANY) for (const tabId of this.map.marked()) add(cur.operator, tabId);
+    if (cur.operator !== null && cur.operator !== ANY) for (const tabId of this.map.marked()) add(cur.operator, cur.lists[cur.operator], tabId);
     return out;
   }
 
@@ -138,11 +138,12 @@ export class Receiver {
   }
 
   // The list of a tab's scope under the last set_scopes (for its two rules).
-  // A scope's "*" (C4, the blanket profile) has the three public rules, under
-  // their own name PUBLIC_RULES: the name "*" stays rule 8's, the operator's.
+  // A scope's "*" (C4, the blanket profile and the repo profiles) has its two
+  // allow rules of C5's public rules under a name of its own
+  // (publicRulesName): the name "*" stays rule 8's, the operator's.
   listName(scope) {
     const name = scope === undefined ? null : this.map.current.listOf(scope);
-    return name === PUBLIC ? PUBLIC_RULES : name;
+    return name === PUBLIC ? publicRulesName(scope) : name;
   }
 
   // The rules of the marked tabs under the last set_scopes, for
