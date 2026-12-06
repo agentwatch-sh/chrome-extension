@@ -225,7 +225,6 @@ test("a popup that joins rule 91 while the update that removes it runs gets rule
       resolve(s.f.chrome.declarativeNetRequest.updateSessionRules(d));
     };
   });
-  // The last tab of rule 91 closes; its update waits. Meanwhile a popup of it joins the orphan set and its close fails.
   await close(s, 8);
   assert.equal(typeof release, "function", "the update that removes rule 91 runs");
   s.f.tabs_.push(blank(50));

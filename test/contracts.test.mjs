@@ -2447,7 +2447,7 @@ test("the repo profiles: C4's part states the feature repo_scopes, the repo shap
   ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
   assert.ok(says(C4, "The repo profiles (below) add one more shape, for a receiver with the feature `repo_scopes`."));
   for (const t of [
-    'Rule 91 is one rule, also when several scopes have `"*"` (a repo-shaped `set_scopes`: C4, the repo profiles): its pattern comes only from the object\'s `exclude`, which is one for each `set_scopes`. It comes with the first tab of a `"*"` scope and goes at the first rule update that leaves it no tab.',
+    'Rule 91 is one rule, also when several scopes have `"*"` (a repo-shaped `set_scopes`: C4, the repo profiles): its pattern comes only from the object\'s `exclude`, which is one for each `set_scopes`. It comes with the first tab of a `"*"` scope and goes at the first rule update that leaves it no tab. A popup or a replaced tab that joins the orphan set (the sweep, below) while that update waits for its answer brings it back with the tab\'s own rule update, also with no `"*"` scope; it goes again at the next rule update that leaves it no tab.',
     'Each `"*"` scope keeps its own two allow rules, with its own ids of the scope rules.',
     'A sweep (a new `set_scopes` that leaves a `"*"` scope out) removes that scope\'s two allow rules; its tabs stay in rule 91 until they close.',
     "A popup or a replaced tab that joins the orphan set (the sweep, below) while rule 91 is in force joins rule 91 too, until it closes.",
@@ -2467,7 +2467,7 @@ test("the repo profiles: C4's part states the feature repo_scopes, the repo shap
     "The receiver releases a hold itself after `HOLD_MAX_MS = 5000` (from when the hold is on), so a tab never waits for a relay that does not answer.",
     "A detach and a link change never give a held request to the relay: the receiver continues every held request and calls `Fetch.disable`, because no client takes them.",
     "While such a client command waits for its answer, a release waits for that answer too, for at most `HOLD_FORCE_MS` (above).",
-    "After `HOLD_FORCE_MS` the release goes on. A client's `Fetch.enable` that answers later can lose its paused requests: until the release's `Fetch.disable` answers, the receiver continues them, and the relay never sees them. That `Fetch.disable` can also end the client's `Fetch`. The client then sends `Fetch.enable` again.",
+    "After `HOLD_FORCE_MS` the release goes on. A client's `Fetch.enable` that answers later can lose its paused requests: until the release's `Fetch.disable` answers, the receiver continues them, and the relay never sees them. That `Fetch.disable` can also end the client's `Fetch`. No event tells the client or the relay; the client then sends `Fetch.enable` again.",
   ]) assert.ok(says(C10, t), `C10 says: ${t.slice(0, 100)}`);
   for (const old of ["(receiver 0.3.19)", "A **popup**: the target info names an opener", "the hold of a popup then fails each of the popup's requests", "Fetch.failRequest", "Measured for the hold of a popup"]) {
     assert.ok(!says(C10, old), `the wide hold's words are gone: ${old}`);

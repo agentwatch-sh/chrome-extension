@@ -808,7 +808,10 @@ a repo profile's link; the daemon never sends it.
     `excludedRequestDomains`, and it blocks each request of the tab to such a name, also a subresource or a WebSocket.
     Rule 91 is one rule, also when several scopes have `"*"` (a repo-shaped `set_scopes`: C4, the repo profiles): its
     pattern comes only from the object's `exclude`, which is one for each `set_scopes`. It comes with the first tab of a
-    `"*"` scope and goes at the first rule update that leaves it no tab. Each `"*"` scope keeps its own two allow rules,
+    `"*"` scope and goes at the first rule update that leaves it no tab. A popup or a replaced tab that joins the orphan
+    set (the sweep, below) while that update waits for its answer brings it back with the tab's own rule update, also
+    with no `"*"` scope; it goes again at the next rule update that leaves it no tab.
+    Each `"*"` scope keeps its own two allow rules,
     with its own ids of the scope rules. A sweep (a new `set_scopes` that leaves a `"*"` scope out) removes that scope's
     two allow rules; its tabs stay in rule 91 until they close. A popup or a replaced tab that joins the orphan set (the
     sweep, below) while rule 91 is in force joins rule 91 too, until it closes. After a failed update, each tab that had
@@ -2166,8 +2169,8 @@ hold it; the last bullet gives the numbers and what the relay does about it.
     client's `Fetch.enable` and end the client's `Fetch`.
   - After `HOLD_FORCE_MS` the release goes on. A client's `Fetch.enable` that answers later can lose
     its paused requests: until the release's `Fetch.disable` answers, the receiver continues them,
-    and the relay never sees them. That `Fetch.disable` can also end the client's `Fetch`. The
-    client then sends `Fetch.enable` again.
+    and the relay never sees them. That `Fetch.disable` can also end the client's `Fetch`. No
+    event tells the client or the relay; the client then sends `Fetch.enable` again.
 - A release when no client turned `Fetch` on: the receiver continues the held requests
   (`Fetch.continueRequest`) and ends its own `Fetch` on the tab (`Fetch.disable`). With no client
   `Fetch` command in flight, it sends these calls before it answers any later request, so they
