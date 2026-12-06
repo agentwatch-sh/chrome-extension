@@ -165,6 +165,90 @@ test("the sweep of one of two \"*\" scopes: its tabs close, its two rules go and
   assert.ok(S.sweep.some((v) => v.in.operator === "*" && Object.values(v.in.scopes).includes("*") && v.closes.length > 0), "scopes.json has the sweep of one of two \"*\" scopes");
 });
 
+async function heldSweep(held) {
+  const s = await startReceiver({ tabs: [blank(7), blank(8), blank(3)], copy: { "tab:7": "md-lead", "tab:8": "md-worker-2" } });
+  await s.set(REPO);
+  s.f.impl["debugger.getTargets"] = async () => [];
+  s.f.impl["tabs.remove"] = async (id) => {
+    if (held.includes(id)) throw new Error("Tab " + id + " holds a dialog");
+    s.f.closeTab(id);
+  };
+  await s.set(repo(["md-lead"])).catch(() => {});
+  await flush();
+  assert.equal(s.r.map.isOrphan(8), true);
+  assert.deepEqual(rule(s, 91), block([7, 8]), "the swept tab stays in rule 91");
+  return s;
+}
+const close = async (s, id) => {
+  s.f.tabs_ = s.f.tabs_.filter((t) => t.id !== id);
+  s.f.chrome.tabs.onRemoved.fire(id, { windowId: 1, isWindowClosing: false });
+  await flush();
+};
+
+test("a swept tab whose close failed leaves rule 91 at its later close", async () => {
+  const s = await heldSweep([8]);
+  await close(s, 8);
+  assert.deepEqual(rule(s, 91), block([7]), "its close starts the rule update");
+});
+
+test("a popup and a replaced tab of a swept tab whose close fails join rule 91 until they close; rule 91 goes when no tab is left in it", async () => {
+  const s = await heldSweep([8, 50, 60]);
+  s.f.tabs_.push(blank(50));
+  s.f.chrome.webNavigation.onCreatedNavigationTarget.fire({ tabId: 50, sourceTabId: 8, sourceFrameId: 0, url: "about:blank" });
+  await flush();
+  assert.equal(s.r.map.isOrphan(50), true);
+  assert.ok(s.f.tabs_.some((t) => t.id === 50), "its close failed");
+  assert.deepEqual(rule(s, 91), block([7, 8, 50]), "the popup joins rule 91");
+  s.f.tabs_ = s.f.tabs_.filter((t) => t.id !== 8);
+  s.f.tabs_.push(blank(60));
+  s.f.chrome.tabs.onReplaced.fire(60, 8);
+  await flush();
+  assert.equal(s.r.map.isOrphan(60), true);
+  assert.deepEqual(rule(s, 91), block([7, 50, 60]), "the added tab takes the removed tab's place");
+  await close(s, 7);
+  assert.deepEqual(noFloor(s.f.sessionRules_), [block([50, 60])], "no tab of a \"*\" scope is left, and rule 91 stays for the others");
+  await close(s, 50);
+  assert.deepEqual(rule(s, 91), block([60]));
+  await close(s, 60);
+  assert.deepEqual(ids(s), [], "the last tab's close removes rule 91");
+});
+
+test("a popup that joins rule 91 while the update that removes it runs gets rule 91 again", async () => {
+  const s = await heldSweep([8, 50]);
+  await close(s, 7);
+  assert.deepEqual(noFloor(s.f.sessionRules_), [block([8])]);
+  const UPDATE = "declarativeNetRequest.updateSessionRules";
+  let release;
+  s.f.impl[UPDATE] = (d) => new Promise((resolve) => {
+    release = () => {
+      delete s.f.impl[UPDATE];
+      resolve(s.f.chrome.declarativeNetRequest.updateSessionRules(d));
+    };
+  });
+  // The last tab of rule 91 closes; its update waits. Meanwhile a popup of it joins the orphan set and its close fails.
+  await close(s, 8);
+  assert.equal(typeof release, "function", "the update that removes rule 91 runs");
+  s.f.tabs_.push(blank(50));
+  s.f.chrome.webNavigation.onCreatedNavigationTarget.fire({ tabId: 50, sourceTabId: 8, sourceFrameId: 0, url: "about:blank" });
+  await flush();
+  assert.equal(s.r.map.isOrphan(50), true);
+  release();
+  await flush();
+  assert.deepEqual(noFloor(s.f.sessionRules_), [block([50])], "the popup's own update brings rule 91 back for it");
+  await close(s, 50);
+  assert.deepEqual(ids(s), []);
+});
+
+test("a tabs.onReplaced of a swept tab whose added tab closed first: the removed tab leaves rule 91", async () => {
+  const s = await heldSweep([8]);
+  s.f.chrome.tabs.onRemoved.fire(61, { windowId: 1, isWindowClosing: false });
+  s.f.tabs_ = s.f.tabs_.filter((t) => t.id !== 8);
+  s.f.chrome.tabs.onReplaced.fire(61, 8);
+  await flush();
+  assert.equal(s.r.map.isOrphan(61), false, "the added tab gets nothing");
+  assert.deepEqual(rule(s, 91), block([7]));
+});
+
 test("the rule ids for many \"*\" scopes: two for each scope from 100, the lowest free pair, one rule 91; at most 499 scopes with an open tab fit Chrome's 1000 regex rules, and with more than 495 the fetch window's rules do not", async () => {
   const { names, tabs, tabIds, copy } = many(499);
   const s = await startReceiver({ tabs: [...tabs, blank(3)], copy });
@@ -203,8 +287,9 @@ test("a rule update past Chrome's regex limit fails closed: the allow rules and 
   await assert.rejects(s.set(repo(names)), /regex/);
   assert.deepEqual(noFloor(s.f.sessionRules_), [block(tabIds)], "only rule 91 is left, for each tab of a \"*\" scope");
   // The next tab's update is a full replace, which fails again: rule 91 stays and takes the new tab.
+  s.f.impl["tabs.create"] = async (props) => ({ id: 77, windowId: 1, ...props });
   const t = await s.answer({ id: "n", op: "tabs.create", args: [{ url: "about:blank" }, "md-000"] });
   assert.equal(t.ok, false);
   assert.deepEqual(ids(s), [91]);
-  assert.ok(tabIds.every((id) => rule(s, 91).condition.tabIds.includes(id)));
+  assert.deepEqual(rule(s, 91).condition.tabIds.toSorted((a, b) => a - b), [77, ...tabIds]);
 });

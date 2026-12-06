@@ -48,8 +48,9 @@
 // - the public rules of a scope whose value is "*" (C4 and C5, the blanket
 //   profile and the repo profiles): for each such scope two allow rules with
 //   the scope rules' ids (main frames; frames and <object>/<embed>), and one
-//   block rule 91 (priority 3) over the tabs of every such scope, for the
-//   excluded names with an optional trailing dot.
+//   block rule 91 (priority 3) over the tabs of every such scope (and the
+//   other tabs that C5 names), for the excluded names with an optional
+//   trailing dot.
 // Dynamic rule 5 sets Sec-Fetch-Site: none on the receiver's own top-level
 // requests. Dynamic rules 2 and 4 (one list for every tab, before part 1a)
 // are gone: the worker removes them at its start and at each set_scopes.
@@ -212,8 +213,9 @@ export function publicBlockRule(tabIds, exclude = []) {
   return { id: PUBLIC_BLOCK_RULE_ID, priority: PUBLIC_BLOCK_PRIORITY, action: { type: "block" }, condition: { regexFilter: publicBlockFilter(exclude), resourceTypes: [...ALL_TYPES], tabIds: [...tabIds] } };
 }
 
-// Every "*" scope of one model has the exclude of one set_scopes.
-function publicBlockOf(model, old, keep) {
+// Every "*" scope of one model has the exclude of one set_scopes. A tab of
+// join can outlive the rule 91 that it joined: last is that rule's exclude.
+function publicBlockOf(model, old, keep, join = [], last = null) {
   const tabIds = [];
   let exclude = null;
   for (const name of [...model.keys()].sort()) {
@@ -222,11 +224,12 @@ function publicBlockOf(model, old, keep) {
     tabIds.push(...m.tabIds);
     exclude = m.entries.exclude;
   }
-  if (old !== null) {
-    const seen = new Set(tabIds);
-    for (const id of old.tabIds) if (!seen.has(id) && keep(id)) tabIds.push(id);
+  const seen = new Set(tabIds);
+  for (const id of [...(old === null ? [] : old.tabIds.filter((t) => keep(t))), ...join]) {
+    if (!seen.has(id)) tabIds.push(id);
+    seen.add(id);
   }
-  return tabIds.length > 0 ? { tabIds, exclude: exclude ?? old.exclude } : null;
+  return tabIds.length > 0 ? { tabIds, exclude: exclude ?? old?.exclude ?? last } : null;
 }
 const blockRuleOf = (spec) => publicBlockRule(spec.tabIds, spec.exclude);
 
@@ -352,6 +355,8 @@ export class SessionRules {
   #rule8 = false; // rule 8 is in force
   #rule91 = null; // {tabIds, exclude} of rule 91 in force, or null
   #keep91; // (tabId) => a tab of rule 91 that no "*" scope holds now stays in it (C5, the sweep: until it closes)
+  #join91 = new Set(); // the tabs of join91 that no update has put into rule 91 yet
+  #exclude91 = null; // the exclude of the last rule 91 in force
   #dirty = false; // after a failed update: the next change is a full replace
   #unknown = false; // the start's removal failed: a full replace removes every rule of the scheme first
   #importing = false; // rules 6 and 7 of a running import are (or may be) in force
@@ -508,7 +513,41 @@ export class SessionRules {
   // (null names no list), and rule 8 for the name ANY. A full replace after
   // a failed update.
   replaceLists(names) {
-    return this.#run(() => (this.#dirty || this.#unknown ? this.#replaceAll().then(() => {}) : this.#replaceLists(names)));
+    return this.#run(() => this.#change(names));
+  }
+
+  #change(names) {
+    return this.#dirty || this.#unknown ? this.#replaceAll().then(() => {}) : this.#replaceLists(names);
+  }
+
+  // C5, the public rules: a popup or a replaced tab that joins the orphan set
+  // while rule 91 is in force stays in it until it closes.
+  join91(tabId) {
+    if (this.#rule91 === null) return Promise.resolve();
+    this.#join91.add(tabId);
+    return this.replaceLists([]);
+  }
+
+  // A tab that closed with no scope: no list update would take its id out of
+  // rule 91.
+  drop91(tabId) {
+    return this.#run(() => (this.#rule91 !== null && this.#rule91.tabIds.includes(tabId) ? this.#change([]) : undefined));
+  }
+
+  #joins() {
+    for (const id of this.#join91) if (!this.#keep91(id)) this.#join91.delete(id);
+    return [...this.#join91];
+  }
+
+  #block91(model, keep) {
+    return publicBlockOf(model, this.#rule91, keep, this.#joins(), this.#exclude91);
+  }
+
+  #set91(block) {
+    this.#rule91 = block;
+    if (block === null) return;
+    this.#exclude91 = block.exclude;
+    for (const id of this.#join91) if (block.tabIds.includes(id)) this.#join91.delete(id);
   }
 
   async #replaceAll() {
@@ -523,7 +562,7 @@ export class SessionRules {
       add.push(...scopeRules(id, entries, tabIds));
       id += 2;
     }
-    const block = publicBlockOf(model, this.#rule91, this.#keep91);
+    const block = this.#block91(model, this.#keep91);
     if (block !== null) add.push(blockRuleOf(block));
     const marked = this.#marked();
     if (marked.length > 0) add.push(markedRule(marked));
@@ -551,7 +590,7 @@ export class SessionRules {
     await this.#update({ removeRuleIds: [...remove], addRules: add });
     this.#ids = ids;
     this.#rule8 = marked.length > 0;
-    this.#rule91 = block;
+    this.#set91(block);
     this.#dirty = false;
     this.#unknown = false;
     return add.length;
@@ -581,7 +620,7 @@ export class SessionRules {
       ids.set(name, id);
       add.push(...scopeRules(id, m.entries, m.tabIds));
     }
-    const block = publicBlockOf(model, this.#rule91, this.#keep91);
+    const block = this.#block91(model, this.#keep91);
     if (JSON.stringify(block) !== JSON.stringify(this.#rule91)) {
       if (this.#rule91 !== null) remove.push(PUBLIC_BLOCK_RULE_ID);
       if (block !== null) add.push(blockRuleOf(block));
@@ -590,7 +629,7 @@ export class SessionRules {
     await this.#update({ removeRuleIds: remove, addRules: add });
     this.#ids = ids;
     this.#rule8 = rule8;
-    this.#rule91 = block;
+    this.#set91(block);
   }
 
   // The lowest pair of ids that no list of ids holds.
@@ -608,21 +647,21 @@ export class SessionRules {
 
   // One updateSessionRules call; it is all or nothing. A failure fails
   // closed: one call takes every scope rule and rule 8 out and keeps rule 91
-  // for each tab that had it or that the model gives "*" (if that fails too,
-  // old rules can stay), and every later change is a full replace until one
-  // succeeds. The map and the marks stay.
+  // for each tab that had it, that joins it, or that the model gives "*" (if
+  // that fails too, old rules can stay), and every later change is a full
+  // replace until one succeeds. The map and the marks stay.
   async #update(details) {
     try {
       await this.#dnr.updateSessionRules(details);
     } catch (e) {
       this.#dirty = true;
       // Static rules 1 and 3 block no subresource and no WebSocket: only rule 91 keeps a "*" tab from a local name.
-      const block = publicBlockOf(this.#model(), this.#rule91, () => true);
+      const block = this.#block91(this.#model(), () => true);
       try {
         await this.#dnr.updateSessionRules({ removeRuleIds: this.#inForce(), ...(block === null ? {} : { addRules: [blockRuleOf(block)] }) });
         this.#ids = new Map();
         this.#rule8 = false;
-        this.#rule91 = block;
+        this.#set91(block);
       } catch {
         // Old rules can stay in force: the closing rule still runs.
       }

@@ -2406,7 +2406,7 @@ test("the blanket profile (board ab-4wh): C4's part states the feature blanket, 
   for (const t of [
     "The public rules (C4, the blanket profile; board ab-4wh.2): the rules of a scope whose value is `\"*\"`. Two allow rules, with the ids of the scope rules (100 and up)",
     "`regexFilter` `PUBLIC_HOST_FILTER` (`agent/dnr.js`), `excludedRequestDomains` `[\"localhost\",\"local\",\"internal\",\"home.arpa\",\"localdomain\"]` and then the names of the object's `exclude`, `resourceTypes: [\"main_frame\"]`, `tabIds` = the tabs of the scope",
-    "And the block rule (review M1): session rule id 91, priority 3, `{\"type\":\"block\"}`, `regexFilter` `publicBlockFilter(exclude)` (`agent/dnr.js`), every resource type (the main frame among them), `tabIds` = the tabs of each `\"*\"` scope.",
+    "And the block rule (review M1): session rule id 91, priority 3, `{\"type\":\"block\"}`, `regexFilter` `publicBlockFilter(exclude)` (`agent/dnr.js`), every resource type (the main frame among them), `tabIds` = the tabs of each `\"*\"` scope and the tabs that stay in it or join it (below).",
     "So the block does not rest on how DNR reads a trailing dot in `excludedRequestDomains`, and it blocks each request of the tab to such a name, also a subresource or a WebSocket.",
     "In the check of the worker removal (a list that shrinks), the list of a `\"*\"` scope holds every host of the class minus its `exclude` names: a change from `\"*\"` to a list shrinks; a change from a list to `\"*\"` shrinks only when the list holds a host outside the class or under a name of `exclude`; a change of `exclude` shrinks when it gains a name.",
     "A main frame or a frame of a host outside the class matches no allow rule of the tab, so static rules 1 and 3 block it.",
@@ -2442,20 +2442,23 @@ test("the repo profiles: C4's part states the feature repo_scopes, the repo shap
     'The receiver applies C4\'s rule of `"*"` to each of those scopes (the public host class minus `exclude`), with no count in `refused`, and its check of a content setting\'s host takes a host of the class (C10, `contentDetails`).',
     'Every other `"*"` stays as C4 says: outside the blanket shape and the repo shape, it counts 1 in `refused` and applies as `null`',
     "The blanket shape stays as the blanket profile says.",
-    'C5\'s public rules hold for each `"*"` scope: two allow rules of its own, and one block rule 91 for the tabs of all of them.',
+    'C5\'s public rules hold for each `"*"` scope: two allow rules of its own, and one block rule 91 for the tabs of all of them and the other tabs that C5 names.',
     'The shared vectors: `test/vectors/scopes.json` holds a repo-shaped object, three objects that fail closed (one more scope with `null`, a remote scope\'s `"*"`, no `exclude`), and the sweep of one of two `"*"` scopes, and `test/vectors/hello.json` the feature.',
   ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
   assert.ok(says(C4, "The repo profiles (below) add one more shape, for a receiver with the feature `repo_scopes`."));
   for (const t of [
-    'Rule 91 is one rule, also when several scopes have `"*"` (a repo-shaped `set_scopes`: C4, the repo profiles): its pattern comes only from the object\'s `exclude`, which is one for each `set_scopes`, and it comes with the first tab of a `"*"` scope and goes with the last.',
+    'Rule 91 is one rule, also when several scopes have `"*"` (a repo-shaped `set_scopes`: C4, the repo profiles): its pattern comes only from the object\'s `exclude`, which is one for each `set_scopes`. It comes with the first tab of a `"*"` scope and goes at the first rule update that leaves it no tab.',
     'Each `"*"` scope keeps its own two allow rules, with its own ids of the scope rules.',
     'A sweep (a new `set_scopes` that leaves a `"*"` scope out) removes that scope\'s two allow rules; its tabs stay in rule 91 until they close.',
-    'The limit: Chrome takes at most 1000 rules with a `regexFilter`: rule 91, the two allow rules of each `"*"` scope with an open tab, and the fetch window\'s 8 while it is open. So at most 499 such scopes fit, and with more than 495 the write of a fetch window\'s rules fails; past 499 the rule update fails, and the receiver fails closed',
-    'Two limits, stated plainly: a popup of a `"*"` tab joins rule 91 only with its rule update (C10, each tab\'s scope), so a request that its opener\'s script makes from the popup\'s `about:blank` before that update is not blocked; and a request with no tab (a service worker or a shared worker) matches no `tabIds`, so rule 91 never blocks it.',
-    'removes every scope rule and rule 8 in one call that keeps rule 91 for each tab that had it or whose scope has `"*"` (static rules 1 and 3 block no subresource and no WebSocket)',
+    "A popup or a replaced tab that joins the orphan set (the sweep, below) while rule 91 is in force joins rule 91 too, until it closes.",
+    "After a failed update, each tab that had rule 91 keeps it until an update succeeds (a failed `updateSessionRules`, below). A tab leaves rule 91 at the rule update that its close starts.",
+    'The limit: Chrome takes at most 1000 rules with a `regexFilter`, the dynamic and the session rules together: rule 5, rule 91, the two allow rules of each `"*"` scope with an open tab, and the fetch window\'s 8 while it is open. So at most 499 such scopes fit, and at most 495 while a fetch window is open. With more than 495, the write of a fetch window\'s rules fails. Past the bound in force, the rule update fails, and the receiver fails closed',
+    'Two limits, stated plainly: a popup of a tab of rule 91 joins it only with its rule update (C10, each tab\'s scope), so a request that its opener\'s script makes from the popup\'s `about:blank` before that update is not blocked; and a request with no tab (a service worker or a shared worker) matches no `tabIds`, so rule 91 never blocks it.',
+    'removes every scope rule and rule 8 in one call that keeps rule 91 for each tab that had it, that joins it, or whose scope has `"*"` (static rules 1 and 3 block no subresource and no WebSocket)',
   ]) assert.ok(says(C5, t), `C5 says: ${t.slice(0, 100)}`);
   assert.ok(!says(C5, "One scope at most has `\"*\"`"), "the old words of one \"*\" scope are gone");
   assert.ok(!says(C5, "with a remove-only call"), "a failed update keeps rule 91");
+  for (const old of ["and goes with the last.", "past 499 the rule update fails", "a popup of a `\"*\"` tab joins rule 91"]) assert.ok(!says(C5, old), `the old words of rule 91 are gone: ${old}`);
   assert.ok(says(C10, "With a repo-shaped last applied `set_scopes` (C4, the repo profiles) it can also be a host of the public host class that is no name of `exclude` and under none, and with `*.` only when no name of `exclude` is under it."));
   // The hold of a new tab: the words of the receiver 0.3.18 (the document requests of the top frame), with no wide hold of a popup.
   for (const t of [
@@ -2463,6 +2466,8 @@ test("the repo profiles: C4's part states the feature repo_scopes, the repo shap
     'its own `Fetch.enable` on the tab with the one pattern `{"urlPattern":"*","resourceType":"Document","requestStage":"Request"}`, sent right behind the attach.',
     "The receiver releases a hold itself after `HOLD_MAX_MS = 5000` (from when the hold is on), so a tab never waits for a relay that does not answer.",
     "A detach and a link change never give a held request to the relay: the receiver continues every held request and calls `Fetch.disable`, because no client takes them.",
+    "While such a client command waits for its answer, a release waits for that answer too, for at most `HOLD_FORCE_MS` (above).",
+    "After `HOLD_FORCE_MS` the release goes on. A client's `Fetch.enable` that answers later can lose its paused requests: until the release's `Fetch.disable` answers, the receiver continues them, and the relay never sees them. That `Fetch.disable` can also end the client's `Fetch`. The client then sends `Fetch.enable` again.",
   ]) assert.ok(says(C10, t), `C10 says: ${t.slice(0, 100)}`);
   for (const old of ["(receiver 0.3.19)", "A **popup**: the target info names an opener", "the hold of a popup then fails each of the popup's requests", "Fetch.failRequest", "Measured for the hold of a popup"]) {
     assert.ok(!says(C10, old), `the wide hold's words are gone: ${old}`);
