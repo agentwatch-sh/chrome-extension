@@ -165,7 +165,6 @@ test("the sweep of one of two \"*\" scopes: its tabs close, its two rules go and
   assert.ok(S.sweep.some((v) => v.in.operator === "*" && Object.values(v.in.scopes).includes("*") && v.closes.length > 0), "scopes.json has the sweep of one of two \"*\" scopes");
 });
 
-// A sweep of md-worker-2 whose close of the tabs in held fails: they join the orphan set and keep rule 91.
 async function heldSweep(held) {
   const s = await startReceiver({ tabs: [blank(7), blank(8), blank(3)], copy: { "tab:7": "md-lead", "tab:8": "md-worker-2" } });
   await s.set(REPO);
@@ -212,6 +211,42 @@ test("a popup and a replaced tab of a swept tab whose close fails join rule 91 u
   assert.deepEqual(rule(s, 91), block([60]));
   await close(s, 60);
   assert.deepEqual(ids(s), [], "the last tab's close removes rule 91");
+});
+
+test("a popup that joins rule 91 while the update that removes it runs gets rule 91 again", async () => {
+  const s = await heldSweep([8, 50]);
+  await close(s, 7);
+  assert.deepEqual(noFloor(s.f.sessionRules_), [block([8])]);
+  const UPDATE = "declarativeNetRequest.updateSessionRules";
+  let release;
+  s.f.impl[UPDATE] = (d) => new Promise((resolve) => {
+    release = () => {
+      delete s.f.impl[UPDATE];
+      resolve(s.f.chrome.declarativeNetRequest.updateSessionRules(d));
+    };
+  });
+  // The last tab of rule 91 closes; its update waits. Meanwhile a popup of it joins the orphan set and its close fails.
+  await close(s, 8);
+  assert.equal(typeof release, "function", "the update that removes rule 91 runs");
+  s.f.tabs_.push(blank(50));
+  s.f.chrome.webNavigation.onCreatedNavigationTarget.fire({ tabId: 50, sourceTabId: 8, sourceFrameId: 0, url: "about:blank" });
+  await flush();
+  assert.equal(s.r.map.isOrphan(50), true);
+  release();
+  await flush();
+  assert.deepEqual(noFloor(s.f.sessionRules_), [block([50])], "the popup's own update brings rule 91 back for it");
+  await close(s, 50);
+  assert.deepEqual(ids(s), []);
+});
+
+test("a tabs.onReplaced of a swept tab whose added tab closed first: the removed tab leaves rule 91", async () => {
+  const s = await heldSweep([8]);
+  s.f.chrome.tabs.onRemoved.fire(61, { windowId: 1, isWindowClosing: false });
+  s.f.tabs_ = s.f.tabs_.filter((t) => t.id !== 8);
+  s.f.chrome.tabs.onReplaced.fire(61, 8);
+  await flush();
+  assert.equal(s.r.map.isOrphan(61), false, "the added tab gets nothing");
+  assert.deepEqual(rule(s, 91), block([7]));
 });
 
 test("the rule ids for many \"*\" scopes: two for each scope from 100, the lowest free pair, one rule 91; at most 499 scopes with an open tab fit Chrome's 1000 regex rules, and with more than 495 the fetch window's rules do not", async () => {

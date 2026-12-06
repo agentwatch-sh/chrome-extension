@@ -706,7 +706,7 @@ a repo profile's link; the daemon never sends it.
   as `null`, for example a remote scope's `"*"`, or a `"*"` in an object with a list, with a `default` that is not
   `null`, or with a bad `exclude`. The blanket shape stays as the blanket profile says.
 - C5's public rules hold for each `"*"` scope: two allow rules of its own, and one block rule 91 for the tabs of all of
-  them.
+  them and the other tabs that C5 names.
 - The shared vectors: `test/vectors/scopes.json` holds a repo-shaped object, three objects that fail closed (one more
   scope with `null`, a remote scope's `"*"`, no `exclude`), and the sweep of one of two `"*"` scopes, and
   `test/vectors/hello.json` the feature.
@@ -1092,13 +1092,14 @@ a repo profile's link; the daemon never sends it.
     down (a redirect, the callback of a sign-in, a `meta refresh`); with its rules kept it stays
     under its own list, with them removed it would fail closed and show an error page.
   - A failed `updateSessionRules` (the rule limit, a Chrome error) fails closed: the receiver
-    removes every scope rule and rule 8 in one call that keeps rule 91 for each tab that had it, that
-    joins it, or whose scope has `"*"` (static rules 1 and 3 block no subresource and no WebSocket), and keeps the
-    map and the marks, so the tabs of every scope are blocked until the next update that succeeds;
-    that next update is a full replace from the map. A failed `set_scopes` answers `ok: false` after
-    the tabs close (the closing rule runs with the new lists). If that call fails too, old rules can stay in
-    force: the guard below still judges each navigation by the new lists of the map, the closing
-    rule still runs, and every later change is a full replace until one succeeds.
+    removes every scope rule and rule 8 in one call that keeps rule 91 for each tab that had it,
+    that joins it, or whose scope has `"*"` (static rules 1 and 3 block no subresource and no
+    WebSocket), and keeps the map and the marks, so the tabs of every scope are blocked until the
+    next update that succeeds; that next update is a full replace from the map. A failed
+    `set_scopes` answers `ok: false` after the tabs close (the closing rule runs with the new
+    lists). If that call fails too, old rules can stay in force: the guard below still judges each
+    navigation by the new lists of the map, the closing rule still runs, and every later change is a
+    full replace until one succeeds.
 - So a tab of no list matches no allow rule and fails closed. Session rules go at a browser restart
   and at an extension reload or update (measured: none left after a restart). Until the first
   `set_scopes` after the worker's start, every main frame and every frame is blocked, except the
@@ -2160,9 +2161,13 @@ hold it; the last bullet gives the numbers and what the relay does about it.
     paused.
   - A client's `Fetch.disable` continues every paused request at once, also the held ones, and ends
     `Fetch` on the tab. So the hold is over at its answer, and a later release does nothing.
-  - While such a client command waits for its answer, a release waits for that answer too. Else the
-    hold's `Fetch.disable` could reach Chrome after the client's `Fetch.enable` and end the client's
-    `Fetch`.
+  - While such a client command waits for its answer, a release waits for that answer too, for at
+    most `HOLD_FORCE_MS` (above). Else the hold's `Fetch.disable` could reach Chrome after the
+    client's `Fetch.enable` and end the client's `Fetch`.
+  - After `HOLD_FORCE_MS` the release goes on. A client's `Fetch.enable` that answers later can lose
+    its paused requests: until the release's `Fetch.disable` answers, the receiver continues them,
+    and the relay never sees them. That `Fetch.disable` can also end the client's `Fetch`. The
+    client then sends `Fetch.enable` again.
 - A release when no client turned `Fetch` on: the receiver continues the held requests
   (`Fetch.continueRequest`) and ends its own `Fetch` on the tab (`Fetch.disable`). With no client
   `Fetch` command in flight, it sends these calls before it answers any later request, so they

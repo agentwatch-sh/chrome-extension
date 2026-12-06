@@ -2442,7 +2442,7 @@ test("the repo profiles: C4's part states the feature repo_scopes, the repo shap
     'The receiver applies C4\'s rule of `"*"` to each of those scopes (the public host class minus `exclude`), with no count in `refused`, and its check of a content setting\'s host takes a host of the class (C10, `contentDetails`).',
     'Every other `"*"` stays as C4 says: outside the blanket shape and the repo shape, it counts 1 in `refused` and applies as `null`',
     "The blanket shape stays as the blanket profile says.",
-    'C5\'s public rules hold for each `"*"` scope: two allow rules of its own, and one block rule 91 for the tabs of all of them.',
+    'C5\'s public rules hold for each `"*"` scope: two allow rules of its own, and one block rule 91 for the tabs of all of them and the other tabs that C5 names.',
     'The shared vectors: `test/vectors/scopes.json` holds a repo-shaped object, three objects that fail closed (one more scope with `null`, a remote scope\'s `"*"`, no `exclude`), and the sweep of one of two `"*"` scopes, and `test/vectors/hello.json` the feature.',
   ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
   assert.ok(says(C4, "The repo profiles (below) add one more shape, for a receiver with the feature `repo_scopes`."));
@@ -2466,6 +2466,8 @@ test("the repo profiles: C4's part states the feature repo_scopes, the repo shap
     'its own `Fetch.enable` on the tab with the one pattern `{"urlPattern":"*","resourceType":"Document","requestStage":"Request"}`, sent right behind the attach.',
     "The receiver releases a hold itself after `HOLD_MAX_MS = 5000` (from when the hold is on), so a tab never waits for a relay that does not answer.",
     "A detach and a link change never give a held request to the relay: the receiver continues every held request and calls `Fetch.disable`, because no client takes them.",
+    "While such a client command waits for its answer, a release waits for that answer too, for at most `HOLD_FORCE_MS` (above).",
+    "After `HOLD_FORCE_MS` the release goes on. A client's `Fetch.enable` that answers later can lose its paused requests: until the release's `Fetch.disable` answers, the receiver continues them, and the relay never sees them. That `Fetch.disable` can also end the client's `Fetch`. The client then sends `Fetch.enable` again.",
   ]) assert.ok(says(C10, t), `C10 says: ${t.slice(0, 100)}`);
   for (const old of ["(receiver 0.3.19)", "A **popup**: the target info names an opener", "the hold of a popup then fails each of the popup's requests", "Fetch.failRequest", "Measured for the hold of a popup"]) {
     assert.ok(!says(C10, old), `the wide hold's words are gone: ${old}`);
