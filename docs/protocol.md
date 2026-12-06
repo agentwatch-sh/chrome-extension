@@ -801,24 +801,29 @@ a repo profile's link; the daemon never sends it.
     path: so no IPv4 literal (Chrome's URL parser writes each IPv4 form in dotted decimal) and no IPv6 literal
     (`[...]`). The excluded domains take out each name under them too. And the block rule (review M1): session rule id
     91, priority 3, `{"type":"block"}`, `regexFilter` `publicBlockFilter(exclude)` (`agent/dnr.js`), every resource type
-    (the main frame among them), `tabIds` = the tabs of each `"*"` scope. Its pattern, as the fetch window's pattern of
-    local names: a scheme, a userinfo part, any names before, then `localhost`, `local`, `internal`, `home.arpa`,
-    `localdomain` or a name of `exclude`, each with an optional trailing dot, then a port of digits or the path. So the
-    block does not rest on how DNR reads a trailing dot in `excludedRequestDomains`, and it blocks each request of the
-    tab to such a name, also a subresource or a WebSocket. Rule 91 is one rule, also when several scopes have `"*"` (a
-    repo-shaped `set_scopes`: C4, the repo profiles): its pattern comes only from the object's `exclude`, which is one
-    for each `set_scopes`, and it comes with the first tab of a `"*"` scope and goes with the last. Each `"*"` scope
-    keeps its own two allow rules, with its own ids of the scope rules. A sweep (a new `set_scopes` that leaves a `"*"`
-    scope out) removes that scope's two allow rules; its tabs stay in rule 91 until they close. The limit: Chrome takes
-    at most 1000 rules with a `regexFilter`: rule 91, the two allow rules of each `"*"` scope with an open tab, and the
-    fetch window's 8 while it is open. So at most 499 such scopes fit, and with more than 495 the write of a fetch
-    window's rules fails; past 499 the rule update fails, and the receiver fails closed (a failed
-    `updateSessionRules`, below). Two limits, stated plainly: a popup of a `"*"` tab joins rule 91 only with its rule
-    update (C10, each tab's scope), so a request that its opener's script makes from the popup's `about:blank` before
-    that update is not blocked; and a request with no tab (a service worker or a shared worker) matches no `tabIds`, so
-    rule 91 never blocks it. On Linux each repo profile's Chrome reaches the network only through its address proxy
-    (agent-browser `docs/contracts/C11.md`, the repo profiles), which blocks private addresses. A main frame or a frame of a host outside the class matches no allow rule of the tab,
-    so static rules 1 and 3 block it. The guard, the closing rule and the sweep judge such a tab by the same class
+    (the main frame among them), `tabIds` = the tabs of each `"*"` scope and the tabs that stay in it or join it
+    (below). Its pattern, as the fetch window's pattern of local names: a scheme, a userinfo part, any names before,
+    then `localhost`, `local`, `internal`, `home.arpa`, `localdomain` or a name of `exclude`, each with an optional
+    trailing dot, then a port of digits or the path. So the block does not rest on how DNR reads a trailing dot in
+    `excludedRequestDomains`, and it blocks each request of the tab to such a name, also a subresource or a WebSocket.
+    Rule 91 is one rule, also when several scopes have `"*"` (a repo-shaped `set_scopes`: C4, the repo profiles): its
+    pattern comes only from the object's `exclude`, which is one for each `set_scopes`. It comes with the first tab of a
+    `"*"` scope and goes at the first rule update that leaves it no tab. Each `"*"` scope keeps its own two allow rules,
+    with its own ids of the scope rules. A sweep (a new `set_scopes` that leaves a `"*"` scope out) removes that scope's
+    two allow rules; its tabs stay in rule 91 until they close. A popup or a replaced tab that joins the orphan set (the
+    sweep, below) while rule 91 is in force joins rule 91 too, until it closes. After a failed update, each tab that had
+    rule 91 keeps it until an update succeeds (a failed `updateSessionRules`, below). A tab leaves rule 91 at the rule
+    update that its close starts. The limit: Chrome takes at most 1000 rules with a `regexFilter`, the dynamic and the
+    session rules together: rule 5, rule 91, the two allow rules of each `"*"` scope with an open tab, and the fetch
+    window's 8 while it is open. So at most 499 such scopes fit, and at most 495 while a fetch window is open. With more
+    than 495, the write of a fetch window's rules fails. Past the bound in force, the rule update fails, and the
+    receiver fails closed (a failed `updateSessionRules`, below). Two limits, stated plainly: a popup of a tab of rule
+    91 joins it only with its rule update (C10, each tab's scope), so a request that its opener's script makes from the
+    popup's `about:blank` before that update is not blocked; and a request with no tab (a service worker or a shared
+    worker) matches no `tabIds`, so rule 91 never blocks it. On Linux each repo profile's Chrome reaches the network
+    only through its address proxy (agent-browser `docs/contracts/C11.md`, the repo profiles), which blocks private
+    addresses. A main frame or a frame of a host outside the class matches no allow rule of the tab, so static rules 1
+    and 3 block it. The guard, the closing rule and the sweep judge such a tab by the same class
     (`isPublicHost` in `agent/scopes.js`). In the check of the worker removal (a
     list that shrinks), the list of a `"*"` scope holds every host of the class minus its `exclude` names: a change
     from `"*"` to a list shrinks; a change from a list to `"*"` shrinks only when the list holds a host outside the
@@ -1087,8 +1092,8 @@ a repo profile's link; the daemon never sends it.
     down (a redirect, the callback of a sign-in, a `meta refresh`); with its rules kept it stays
     under its own list, with them removed it would fail closed and show an error page.
   - A failed `updateSessionRules` (the rule limit, a Chrome error) fails closed: the receiver
-    removes every scope rule and rule 8 in one call that keeps rule 91 for each tab that had it or
-    whose scope has `"*"` (static rules 1 and 3 block no subresource and no WebSocket), and keeps the
+    removes every scope rule and rule 8 in one call that keeps rule 91 for each tab that had it, that
+    joins it, or whose scope has `"*"` (static rules 1 and 3 block no subresource and no WebSocket), and keeps the
     map and the marks, so the tabs of every scope are blocked until the next update that succeeds;
     that next update is a full replace from the map. A failed `set_scopes` answers `ok: false` after
     the tabs close (the closing rule runs with the new lists). If that call fails too, old rules can stay in

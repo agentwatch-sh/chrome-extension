@@ -214,6 +214,7 @@ export class Receiver {
     const got = this.map.adopt(tabId, from);
     if (got && got.orphan) {
       this.orphanClose(tabId);
+      void this.rules.join91(tabId).catch(() => {});
     } else if (got && got.act) {
       // A tab of an act tab is an act tab: no bridge.tabScope and no key
       // tab:<id> (no connection sees it), but a key acttab:<id>, so a worker
@@ -383,6 +384,8 @@ export class Receiver {
       if (scope !== undefined) {
         void this.rules.replaceLists([this.listName(scope)]).catch(() => {});
         void this.dropKey(tabId);
+      } else {
+        void this.rules.drop91(tabId).catch(() => {});
       }
       if (marked) this.#markRules();
     }));
@@ -407,6 +410,8 @@ export class Receiver {
       if (before !== undefined) {
         void this.dropKey(removedTabId);
         void this.rules.replaceLists([this.listName(before)]).catch(() => {});
+      } else {
+        void this.rules.drop91(removedTabId).catch(() => {});
       }
       // The added tab's mark replaced the rules of the marks already; its
       // pages join the record of workers.js, and the removed tab's other
