@@ -811,17 +811,19 @@ a repo profile's link; the daemon never sends it.
     `"*"` scope and goes at the first rule update that leaves it no tab. Each `"*"` scope keeps its own two allow rules,
     with its own ids of the scope rules. A sweep (a new `set_scopes` that leaves a `"*"` scope out) removes that scope's
     two allow rules; its tabs stay in rule 91 until they close. A popup or a replaced tab that joins the orphan set (the
-    sweep, below) while rule 91 is in force joins rule 91 too, until it closes. After a failed update, each tab that had
-    rule 91 keeps it until an update succeeds (a failed `updateSessionRules`, below). A tab leaves rule 91 at the rule
-    update that its close starts. The limit: Chrome takes at most 1000 rules with a `regexFilter`, the dynamic and the
-    session rules together: rule 5, rule 91, the two allow rules of each `"*"` scope with an open tab, and the fetch
-    window's 8 while it is open. So at most 499 such scopes fit, and at most 495 while a fetch window is open. With more
-    than 495, the write of a fetch window's rules fails. Past the bound in force, the rule update fails, and the
-    receiver fails closed (a failed `updateSessionRules`, below). Two limits, stated plainly: a popup of a tab of rule
-    91 joins it only with its rule update (C10, each tab's scope), so a request that its opener's script makes from the
-    popup's `about:blank` before that update is not blocked; and a request with no tab (a service worker or a shared
-    worker) matches no `tabIds`, so rule 91 never blocks it. On Linux each repo profile's Chrome reaches the network
-    only through its address proxy (agent-browser `docs/contracts/C11.md`, the repo profiles), which blocks private
+    sweep, below) while rule 91 is in force joins rule 91 too, until it closes. When such a tab joins while the rule
+    update that removes rule 91 waits for its answer, rule 91 comes back at the next rule update, also with no `"*"`
+    scope, and goes again at the first rule update that leaves it no tab. After a failed update, each tab that had rule
+    91 keeps it until an update succeeds (a failed `updateSessionRules`, below). A tab leaves rule 91 at the rule update
+    that its close starts. The limit: Chrome takes at most 1000 rules with a `regexFilter`, the dynamic and the session
+    rules together: rule 5, rule 91, the two allow rules of each `"*"` scope with an open tab, and the fetch window's 8
+    while it is open. So at most 499 such scopes fit, and at most 495 while a fetch window is open. With more than 495,
+    the write of a fetch window's rules fails. Past the bound in force, the rule update fails, and the receiver fails
+    closed (a failed `updateSessionRules`, below). Two limits, stated plainly: a popup of a tab of rule 91 joins it only
+    with its rule update (C10, each tab's scope), so a request that its opener's script makes from the popup's
+    `about:blank` before that update is not blocked; and a request with no tab (a service worker or a shared worker)
+    matches no `tabIds`, so rule 91 never blocks it. On Linux each repo profile's Chrome reaches the network only
+    through its address proxy (agent-browser `docs/contracts/C11.md`, the repo profiles), which blocks private
     addresses. A main frame or a frame of a host outside the class matches no allow rule of the tab, so static rules 1
     and 3 block it. The guard, the closing rule and the sweep judge such a tab by the same class
     (`isPublicHost` in `agent/scopes.js`). In the check of the worker removal (a
@@ -2166,8 +2168,9 @@ hold it; the last bullet gives the numbers and what the relay does about it.
     client's `Fetch.enable` and end the client's `Fetch`.
   - After `HOLD_FORCE_MS` the release goes on. A client's `Fetch.enable` that answers later can lose
     its paused requests: until the release's `Fetch.disable` answers, the receiver continues them,
-    and the relay never sees them. That `Fetch.disable` can also end the client's `Fetch`. The
-    client then sends `Fetch.enable` again.
+    and the relay never sees them. That `Fetch.disable` can also end the client's `Fetch`. No
+    event tells the client or the relay, so the client's `Fetch` stays off until it sends
+    `Fetch.enable` again.
 - A release when no client turned `Fetch` on: the receiver continues the held requests
   (`Fetch.continueRequest`) and ends its own `Fetch` on the tab (`Fetch.disable`). With no client
   `Fetch` command in flight, it sends these calls before it answers any later request, so they
