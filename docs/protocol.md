@@ -712,7 +712,9 @@ The daemon never sends them.
   it, it writes the default context only, its step 1 leaves every incognito tab open (a job tab too), and its step 2
   never puts the restore tab into an incognito window. So an import neither waits for a job window nor ends one, and
   a job window's open does not wait for an import. Only channel `main`'s one queue orders them: `job_cookies` and
-  `job_end` wait behind an import that runs (at most 115 s), as the act's requests do.
+  `job_end` wait behind an import that runs (at most 115 s), as the act's requests do. The job's caller waits only
+  10 s: on the service's path from stage 3 it sends no `job_cookies` and no `job_end` while its own import to that
+  Chrome runs, and its wait starts at the import's end (agent-browser C13).
 - No log line of the receiver holds a field of these requests or of their answers.
 - The shared vector: `test/vectors/job.json` (with C5's job tab, C10's job window, the downloads ops on a job's items
   and `downloads.erase`).
@@ -889,7 +891,8 @@ on (the far side of the native link: above); agentwatch's daemon never sends it 
   never close it. A job tab of the triggered jobs (C10, the job window) is a tab of its job's scope, as an agent tab of
   the default context is: its list is its scope's list (the kind's sites), its scope rule and the guard hold for it,
   and no rule of the act or of the fetch window names it (no rule 78); the closing rule and the sweep never close it
-  (C10, the job window). Any other incognito tab (the operator's own) has no scope and no mark (C10, the
+  (a popup of a job tab whose scope has no list excepted: it joins the orphan set; C10, the job window). Any other
+  incognito tab (the operator's own) has no scope and no mark (C10, the
   act window): no rule allows it, so static rule 1 blocks its main frames, and the guard, the closing
   rule and the sweep never act on it (below; review-ce44 B1).
 - The DNR rules. The per-scope design's probe measured them (Chromium 156, 2026-11-04), unless a
@@ -1539,7 +1542,8 @@ on (the far side of the native link: above); agentwatch's daemon never sends it 
   of a finished import stay while a list covers them); a tab of the orphan set (the sweep, below)
   has no list, so its `http:`/`https:` page closes. It never closes the restore tab of a running
   import, and never an incognito tab that is no act tab (C10, the act window); an act tab is a tab of
-  its scope here. So it never closes a job tab either (C10, the job window). The lists are those of the last applied `set_scopes` (the sweep, below): at a `set_scopes`
+  its scope here. So it never closes a job tab either (C10, the job window).
+  The lists are those of the last applied `set_scopes` (the sweep, below): at a `set_scopes`
   that is not applied, the closing rule judges each tab by the last applied one, and with no applied
   one since the worker's start it closes no tab (review-20 Q2). A window closes with its last tab, except the browser's last window: there the receiver
   first opens `about:blank`, so that Chrome does not end. (With one window per page, agent-browser
@@ -1559,8 +1563,9 @@ on (the far side of the native link: above); agentwatch's daemon never sends it 
   the sweep (C10, each tab's scope: the operator's tabs, an import's restore tab, the `about:blank`
   tab of the window rule, a tab whose entry was lost, an incognito tab that is no act tab), except a
   tab of the orphan set (below). An act tab is a tab of its scope: the sweep closes it when its scope
-  has no list. A job tab is a tab of its scope too, but the sweep never closes it (C10, the job window);
-  while its scope has no list, no rule allows its main frames. The
+  has no list. A job tab is a tab of its scope too, but the sweep never closes it (a popup of a job tab whose scope
+  has no list excepted: it joins the orphan set; C10, the job window); while its scope has no list, no rule allows
+  its main frames. The
   sweep closes a tab with a pending close again, by the receiver's close (C10): a `beforeunload`
   dialog of a client's `Page.close` cannot keep a tab of an ended session in its scope.
   - A tab that the sweep's item does not close leaves its scope at the end of that item. There are
@@ -3269,7 +3274,9 @@ session entry in the agent profile (the design, section 3: its Linux test and it
   download`, and an item in progress gets `download in progress` (Chrome's erase would cancel it). Else it calls
   `chrome.downloads.erase({"id":<downloadId>})` and answers Chrome's list of the erased ids. An id of no item answers
   `[]`, with no call of Chrome's erase. Chrome removes the item's rows of the profile's history with it. No op erases a
-  download in any other way.
+  download in any other way. Only the service's one-time erase (agent-browser C13), from stage 3, sends it. The relay
+  maps no client's command to it, and the daemon never sends it. Chrome's erase removes the item and its history
+  rows, and the file stays.
 - The job window's end: `job_end` (C4), with its download guard, closes each tab of the job. The receiver also ends
   the job window itself, the same way and with the same download guard, at each disconnect and each new daemon
   connection ("What stops a handler", above), as it ends the act, and a left job window at the next act window's,
@@ -3303,6 +3310,8 @@ session entry in the agent profile (the design, section 3: its Linux test and it
   capture and each download of the job's tabs before it sends `job_end` (C4), so only a page that starts a download in
   that moment leaves this race. A key `job:opening` whose removal failed makes the next worker's start close every
   incognito tab, also the operator's own.
+- The job window needs no new permission: its calls use `cookies`, `downloads` and `tabs`, which the manifest has,
+  and `windows`, which needs none; the manifest's `"incognito": "spanning"` stays.
 - What the receiver still gives the relay of a job tab is what it gives of any agent tab: its events, the events of
   its downloads and the answers of the reads.
 - The vector: `test/vectors/job.json`, with C4's `job_cookies` and `job_end`, the downloads ops on a job's items and

@@ -2393,6 +2393,7 @@ test("C4 states the triggered jobs' job window: the feature job, job_cookies wit
     "on a Mac with no window rule, C10, the job window",
     "The operator's sign-in send (`import`, C6) stays outside the one chain of private windows (C10, the fetch window: one private window at a time), also on the service's path from stage 3: the receiver opens no private window for it, it writes the default context only, its step 1 leaves every incognito tab open (a job tab too), and its step 2 never puts the restore tab into an incognito window.",
     "`job_cookies` and `job_end` wait behind an import that runs (at most 115 s), as the act's requests do.",
+    "The job's caller waits only 10 s: on the service's path from stage 3 it sends no `job_cookies` and no `job_end` while its own import to that Chrome runs, and its wait starts at the import's end (agent-browser C13).",
     "A link change and the worker's start end the job window too (C10, the job window).",
     "The shared vector: `test/vectors/job.json`",
   ]) assert.ok(says(part, s), `C4 says: ${s}`);
@@ -2411,9 +2412,9 @@ test("C4 states the triggered jobs' job window: the feature job, job_cookies wit
 
 test("C5 states the job tab: its scope's list and scope rule, the guard and blocked as for an agent tab, and no close by the closing rule or the sweep", () => {
   for (const s of [
-    "A job tab of the triggered jobs (C10, the job window) is a tab of its job's scope, as an agent tab of the default context is: its list is its scope's list (the kind's sites), its scope rule and the guard hold for it, and no rule of the act or of the fetch window names it (no rule 78); the closing rule and the sweep never close it (C10, the job window).",
+    "A job tab of the triggered jobs (C10, the job window) is a tab of its job's scope, as an agent tab of the default context is: its list is its scope's list (the kind's sites), its scope rule and the guard hold for it, and no rule of the act or of the fetch window names it (no rule 78); the closing rule and the sweep never close it (a popup of a job tab whose scope has no list excepted: it joins the orphan set; C10, the job window).",
     "So it never closes a job tab either (C10, the job window).",
-    "A job tab is a tab of its scope too, but the sweep never closes it (C10, the job window); while its scope has no list, no rule allows its main frames.",
+    "A job tab is a tab of its scope too, but the sweep never closes it (a popup of a job tab whose scope has no list excepted: it joins the orphan set; C10, the job window); while its scope has no list, no rule allows its main frames.",
     "A job tab of the triggered jobs sends `blocked` with its job's scope, and the guard sends it to `about:blank`, as an agent tab of the default context (C10, the job window): its covered set is its scope's list.",
   ]) assert.ok(says(C5, s), `C5 says: ${s}`);
 });
@@ -2448,6 +2449,8 @@ test("C10 states the job window: the mark and the pair rule, the steps of window
     "At the worker's start, when the copy names a job window, a job tab or `job:opening` (a worker that stopped during a job window's open), or when the start's read of the copy (or of the tabs) fails or comes after `RESTORE_MAX_MS`, the receiver closes every incognito tab that is open, with the download guard first",
     "A later read of the copy that names `job:opening` makes the next end close every incognito tab too.",
     "So no job window stays that the receiver does not know.",
+    "Only the service's one-time erase (agent-browser C13), from stage 3, sends it. The relay maps no client's command to it, and the daemon never sends it. Chrome's erase removes the item and its history rows, and the file stays.",
+    "The job window needs no new permission: its calls use `cookies`, `downloads` and `tabs`, which the manifest has, and `windows`, which needs none; the manifest's `\"incognito\": \"spanning\"` stays.",
     "No window rule on a Mac. On a Mac (`chrome.runtime.getPlatformInfo` gives `os` `mac`, read once; a read that fails counts as no Mac), each item of the removal queue whose tabs are a job's (`job_end` and each other end of the job window, and the close of a job popup by `tabs.remove` or by a client's `Page.close`) has no window rule (removals and the last window, below)",
     "On Linux the rule stays: Chrome ends with its last window",
     "The design's Mac measurement (its build step 3) records this case too: at the job window's close no window comes, and Chrome keeps running with none.",
@@ -2487,6 +2490,11 @@ test("C10 states the job window: the mark and the pair rule, the steps of window
   assert.equal(jobV.macWindow.req.args[0].state, "minimized");
   for (const v of jobV.windowErrors.filter((x) => x.error === "bad args")) assert.ok(!argsFit(opByName.get("windows.create"), v.req.args), v.req.id);
   assert.ok(argsFit(opByName.get("downloads.erase"), jobV.erase.req.args));
+  // No new permission: the manifest has what the text names, and no history permission.
+  const manifest = JSON.parse(read("agent/manifest.json"));
+  for (const perm of ["cookies", "downloads", "tabs"]) assert.ok(manifest.permissions.includes(perm), perm);
+  assert.ok(!manifest.permissions.includes("history"));
+  assert.equal(manifest.incognito, "spanning");
   assert.deepEqual(jobV.erase.chrome, ["downloads.erase", [{ id: jobV.erase.req.args[0] }]]);
 });
 
