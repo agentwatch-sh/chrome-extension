@@ -159,7 +159,7 @@ test("C4 states the set_scopes request and answer, and the receiver's hello with
   assert.ok(C4.includes("`" + JSON.stringify({ ...helloV.hello, version: "<manifest version>" }) + "`"), "C4 shows the hello");
   // The feature act: the act of the stored sign-ins (board ab-v16.97.3); the feature fetch: PageFetch's fetch window (board ab-v16.102);
   // the feature blanket: a local scope's "*" (board ab-4wh.2).
-  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes"]);
+  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage"]);
   assert.deepEqual(helloV.hello.channels, CHANNELS);
   assert.ok(C4.includes("`test/vectors/hello.json`") && C4.includes("`test/vectors/scopes.json`"), "C4 names the vectors");
 });
@@ -1999,7 +1999,7 @@ test("C4 states the act's three requests with their shapes, their checks in orde
     "The shared vector: `test/vectors/act.json`",
   ]) assert.ok(says(act, s), `C4 says: ${s}`);
   assert.ok(says(C4, "The act's caller waits 10 s for `act_rules`, `act_cookies` and `act_end`, and 10 s for `pay_cookies_copy` and `pay_merchant_block`."));
-  assert.ok(says(C4, "(`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the card payment's pay act requests, below, a local scope's `\"*\"` of the blanket profile, below, and the repo shape of the repo profiles, below)"));
+  assert.ok(says(C4, "(`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the card payment's pay act requests, below, a local scope's `\"*\"` of the blanket profile, below, the repo shape of the repo profiles, below, and the storage export, below)"));
   for (const e of actV.errors.main) assert.ok(act.includes("`" + e + "`"), `C4 names the error ${e}`);
   assert.deepEqual(actV.features, helloV.hello.features);
 });
@@ -2280,7 +2280,7 @@ test("C4 states PageFetch's fetch window: the feature fetch by membership, fetch
   ]) assert.ok(says(part, s), `C4 says: ${s}`);
   for (const e of fetchV.errors.main) assert.ok(part.includes("`" + e + "`"), `C4 names the error ${e}`);
   assert.ok(says(C4, "The fetch's caller waits 10 s for `fetch_end`."));
-  assert.ok(says(C4, "and the request of PageFetch's fetch window (below): `fetch_end`."));
+  assert.ok(says(C4, "the request of PageFetch's fetch window (below): `fetch_end`; and the request of the storage export (below): `export_storage`."));
   assert.deepEqual(fetchV.features, helloV.hello.features);
   assert.ok(says(protocol, "A receiver without it answers `fetch_end` `unknown op` (channel `main`) and the mark `fetch` of `windows.create` `bad args`."));
 });
@@ -2362,7 +2362,7 @@ test("the secure card checkout's pay act: C4's two requests, the feature pay, an
     "the act's caller ends the act at that error.",
     "reads no store of the default context for the act (the one exception is `pay_cookies_copy`, below, which answers no value)",
   ]) assert.ok(says(C4, t), t);
-  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes"]'));
+  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage"]'));
   assert.ok(says(C5, "Rule 90, the card payment's merchant rule (the secure card checkout; C4, `pay_merchant_block`): session rule id 90, priority 4"));
   assert.ok(says(C5, "rule 90 also blocks the merchant's requests of a worker of the act's own context: a stated limit."));
 });
@@ -2399,8 +2399,8 @@ test("the blanket profile (board ab-4wh): C4's part states the feature blanket, 
     'The shared vectors: `test/vectors/scopes.json` holds objects with `"*"` (also a remote scope\'s) and a sweep with `"*"`, and `test/vectors/hello.json` the feature.',
   ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
   // The receiver 0.3.16 (board ab-4wh.2): the hello line and its vector hold the feature; the old texts of T1 are gone.
-  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes"]') && says(C4, 'a local scope\'s `"*"` of the blanket profile, below, and the repo shape of the repo profiles, below);'));
-  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes"]);
+  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage"]') && says(C4, 'a local scope\'s `"*"` of the blanket profile, below, the repo shape of the repo profiles, below, and the storage export, below);'));
+  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage"]);
   for (const old of ["get it with the receiver 0.3.16 (board ab-4wh.2)", "and C5 gets its rule with that build", "as a list's frame rule loads them", "board ab-4wh.2 adds the objects with"]) assert.ok(!says(C4, old), `the old text is gone: ${old}`);
   // C5 states the public rules with the code's values.
   for (const t of [
@@ -2474,5 +2474,54 @@ test("the repo profiles: C4's part states the feature repo_scopes, the repo shap
   }
   assert.ok(!says(read("README.md"), "A popup's hold keeps every request of every type"), "the README's words of the wide hold are gone");
   const raw = C4.slice(C4.indexOf(heading));
+  assert.ok(raw.split("\n").every((l) => (l.match(/`/g) ?? []).length % 2 === 0), "no code span over a line break");
+});
+
+// The storage export (agent-browser's per-repo profiles design, parts 2 and 3, sections 6.2, 6.3 and 8): C4's part states
+// the request, its checks, the answer, the feature, the wait, the queue and the size; C6 states the restore page in reverse.
+test("the storage export: C4's part states export_storage, its checks, its answer, the feature, the wait, the queue and the size; C6 states the export, with the code's values", async () => {
+  const { MAX_EXPORT_BYTES, PAGE_OPTIONS, BAD_REQUEST } = await import("../agent/exporter.js");
+  const { FEATURES } = await import("../agent/link.js");
+  const heading = "**The storage export (`export_storage`).**";
+  const at = flat(C4).indexOf(heading);
+  assert.ok(at > flat(C4).indexOf("**The repo profiles ("), "C4 has the part, after the repo profiles");
+  const part = flat(C4).slice(at);
+  for (const s of [
+    "The design is agent-browser `docs/superpowers/specs/2026-12-08-mac-profiles-and-travel-design.md`, sections 6.2, 6.3 and 8",
+    "The cookies leave through CDP (`Storage.getCookies`, no receiver change).",
+    'A receiver with this part has the feature `"export_storage"` in its hello\'s `features`. The hello line above and `test/vectors/hello.json` hold it.',
+    '`{"t":"req","id":"<id>","op":"export_storage","origin":"<origin>","max_bytes":<bytes>}`',
+    "`origin` is an `http:` or `https:` origin exactly as the URL parser writes it (the parse's `origin` equals the string: lowercase, punycode, no default port, and no user, path, query or fragment).",
+    `\`max_bytes\` is a whole number from 1 to \`MAX_EXPORT_BYTES = ${MAX_EXPORT_BYTES}\` (8 MiB, the design's limit for one origin).`,
+    `The receiver checks both fields before any Chrome call, else \`${BAD_REQUEST}\`; the error holds no field of the request.`,
+    '`{"origin":"<origin>","storage":<C2 storage>,"skipped":["<database name>"]}`',
+    '`{"origin":"<origin>","tooLarge":{"stage":"<estimate or read>","bytes":<bytes>,"largest":<part or null>}}`',
+    "`storage` holds `localStorage` and IndexedDB only, in C2's shape with its four fields: `session` is always `{}` and `caches` always `[]` (the design's 6.2: never sessionStorage, never Cache Storage), so an `import` takes it as it is.",
+    "in the first tab of a new window of the default context that is not focused. The tab closes after the read, also after a failure.",
+    "An export and an import never run at once in one receiver: channel `main` runs one request at a time (above), and the two share one queue",
+    "The wait: the daemon waits 120 s for `export_storage` (above), as for `import`. The link answers `timeout` at 115 s, and the export ends before 112 s, with the import's budget (C6, step 5).",
+    "an answer above it goes as `too large`.",
+    "no log line, error or name of the receiver holds a stored value or a field of the request.",
+  ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
+  for (const e of ["open tab", "rules", "attach", "fetch enable", "restore page", "codec", "read storage", "detach", "close tab", "end rules"]) {
+    assert.ok(part.includes("`" + e + "`"), `C4 names the error ${e}`);
+  }
+  assert.ok(says(C4, "The daemon waits 10 s for `ping` and `set_scopes`, 120 s for `import` and `export_storage`."));
+  assert.ok(FEATURES.includes("export_storage") && helloV.hello.features.includes("export_storage"));
+  assert.deepEqual([...FEATURES], helloV.hello.features);
+  assert.deepEqual(PAGE_OPTIONS, { caches: false, session: false });
+  const c6 = section("C6");
+  assert.ok(c6.startsWith("\n### C6. The restore page (the receiver's import and its storage export)\n"));
+  for (const s of [
+    "**The export (C4, `export_storage`).** The storage export runs steps 2 to 5 in reverse for one `origin`, with no step 1: it closes no tab of the origin and changes no cookie.",
+    'always the first tab of `windows.create({url: "about:blank", focused: false})` in the default context, never a tab of an open window',
+    "Then the import's rules (below) with the origin's host as `domain`",
+    `\`executeScript({func: readPageState, args: [max_bytes, origin, ${JSON.stringify(PAGE_OPTIONS).replace(/,/g, ", ").replace(/:/g, ": ")}]})\``,
+    "never sessionStorage or Cache Storage, and it stops at `max_bytes` (`tooLarge`). A page that does not show `origin` fails \"restore page\".",
+    "then the end of the import's rules: first the tab, then the rules.",
+    "20 s for each step, 60 s for \"read storage\", 100 s for the whole export, and at most 4 s for each cleanup call.",
+    "Each rule of C5 and C10 for the restore tab of a running import holds for the export's tab too",
+  ]) assert.ok(says(c6, s), `C6 says: ${s.slice(0, 120)}`);
+  const raw = C4.slice(C4.indexOf(heading)) + c6.slice(c6.indexOf("**The export (C4"));
   assert.ok(raw.split("\n").every((l) => (l.match(/`/g) ?? []).length % 2 === 0), "no code span over a line break");
 });

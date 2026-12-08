@@ -23,7 +23,7 @@ values are in [docs/protocol.md](docs/protocol.md).
 | --- | --- | --- |
 | [`operator/`](operator/) | your own Chrome | operator mode: reads one site's state on your click and sends it to your box |
 | [`agent/`](agent/) | the agent's Chrome on the box | agent mode: writes a sent state; blocks sites that are not on the allowlist; the bridge |
-| `shared/` | both (copied into `operator/lib/` and `agent/lib/` by `npm run sync`) | the value codec, the cookie conversions, the allowlist rules |
+| `shared/` | both (copied into `operator/lib/` and `agent/lib/` by `npm run sync`) | the value codec, the page reader, the cookie conversions, the allowlist rules |
 
 Both are Manifest V3 extensions in plain JavaScript, with no build step and no
 dependencies; each folder loads as it is (the agent package also comes as a
@@ -225,6 +225,11 @@ and no prompt showed.
   subdomains, writes the sent ones, writes the page storage on a restore page
   that the site never receives, and then opens the site. The site's first script
   sees the sent state. The answer holds counts and names only.
+- **A storage export** (contract C4 `export_storage`) reads one origin's
+  `localStorage` and IndexedDB back out, when a repo's browser state moves to
+  another box: on the same kind of restore page, in a new window that is not
+  focused, and then the tab closes. It never reads Cache Storage or
+  sessionStorage, and the values go only into its answer.
 - **The allowlist block, one list per scope (contract C4 `set_scopes`, C5):**
   a static rule blocks every top-level navigation, so the block holds from
   Chrome's first moment. Each agentwatch session is a scope, and each scope
@@ -301,7 +306,7 @@ No permission is new for the act of the stored sign-ins: it uses `cookies`,
 | Permission | Why |
 | --- | --- |
 | `cookies` | to remove the site's old cookies and write the sent ones; to read the act window's cookies of a site for the move of a stored sign-in (`act_cookies`) |
-| `scripting` | to write the page storage on the restore page and then open the site |
+| `scripting` | to write the page storage on the restore page and then open the site; to read it there for a storage export |
 | `tabs` | to open the restore tab and to close the tabs that a send or a list change makes stale |
 | `storage` | to keep the copy of the tab-to-scope map in `chrome.storage.session` (only for this browser run), so a restarted service worker knows each tab's scope |
 | `webNavigation` | to know when the restore page has loaded, and to report a blocked navigation |

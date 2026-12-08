@@ -219,10 +219,10 @@ frames, the channels, the parts and the messages stay, and the shim sends the sa
 stage 3, and on a box whose switch is off, the daemon is the party, as below.
 
 - receiver -> daemon:
-  `{"t":"hello","v":2,"version":"<manifest version>","channels":["main","bridge"],"features":["scopes","act","fetch","pay","blanket","repo_scopes"]}`
+  `{"t":"hello","v":2,"version":"<manifest version>","channels":["main","bridge"],"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage"]}`
   (`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the
-  card payment's pay act requests, below, a local scope's `"*"` of the blanket profile, below, and the repo shape of
-  the repo profiles, below);
+  card payment's pay act requests, below, a local scope's `"*"` of the blanket profile, below, the repo shape of
+  the repo profiles, below, and the storage export, below);
   `{"t":"res","id":"<id>","ok":true,"data":{...}}` or `{"t":"res","id":"<id>","ok":false,"error":"<text>"}`
   (a res on the bridge channel also has `"ch":"bridge"`, and its `data` can also be a list or `null`:
   C10);
@@ -258,9 +258,10 @@ stage 3, and on a box whose switch is off, the daemon is the party, as below.
   count with no name; 0 while Chrome's reads filter by domain; board ab-dkr);
   the three requests of the act of the stored sign-ins (below): `act_rules`, `act_cookies` and
   `act_end`; the two requests of the card payment's pay act (below): `pay_cookies_copy` and
-  `pay_merchant_block`; and the request of PageFetch's fetch window (below): `fetch_end`.
-- Ids are strings. The daemon waits 10 s for `ping` and `set_scopes`, 120 s for `import`. The act's caller
-  waits 10 s for `act_rules`, `act_cookies` and `act_end`, and 10 s for `pay_cookies_copy` and
+  `pay_merchant_block`; the request of PageFetch's fetch window (below): `fetch_end`; and the request of the
+  storage export (below): `export_storage`.
+- Ids are strings. The daemon waits 10 s for `ping` and `set_scopes`, 120 s for `import` and `export_storage`.
+  The act's caller waits 10 s for `act_rules`, `act_cookies` and `act_end`, and 10 s for `pay_cookies_copy` and
   `pay_merchant_block`. The fetch's caller waits 10 s for `fetch_end`.
 - A message from the receiver to the daemon is at most `MAX_TO_DAEMON = 8388608` bytes (8 MiB) of
   UTF-8 JSON: one line on the daemon's socket, without its newline. The daemon drops the link at a
@@ -714,6 +715,47 @@ a repo profile's link; the daemon never sends it.
 - The shared vectors: `test/vectors/scopes.json` holds a repo-shaped object, three objects that fail closed (one more
   scope with `null`, a remote scope's `"*"`, no `exclude`), and the sweep of one of two `"*"` scopes, and
   `test/vectors/hello.json` the feature.
+
+**The storage export (`export_storage`).** The design is agent-browser
+`docs/superpowers/specs/2026-12-08-mac-profiles-and-travel-design.md`, sections 6.2, 6.3 and 8: a repo's browser state
+travels from one box's agent Chrome to another box's, and back. The cookies leave through CDP (`Storage.getCookies`,
+no receiver change). The site storage of one origin leaves through this request of channel `main`, and an `import`
+(above, and C6) puts it in at the other end. Its caller is the far side of the native link (the daemon, and from
+stage 3, on a box whose switch is on, agent-browser's service: above).
+
+- The feature. A receiver with this part has the feature `"export_storage"` in its hello's `features`. The hello line
+  above and `test/vectors/hello.json` hold it. The caller sends `export_storage` only to such a receiver; a receiver
+  without it answers `unknown op`.
+- The request: `{"t":"req","id":"<id>","op":"export_storage","origin":"<origin>","max_bytes":<bytes>}`. `origin` is an
+  `http:` or `https:` origin exactly as the URL parser writes it (the parse's `origin` equals the string: lowercase,
+  punycode, no default port, and no user, path, query or fragment). `max_bytes` is a whole number from 1 to
+  `MAX_EXPORT_BYTES = 8388608` (8 MiB, the design's limit for one origin). The receiver checks both fields before
+  any Chrome call, else `bad request`; the error holds no field of the request.
+- The answer: `{"origin":"<origin>","storage":<C2 storage>,"skipped":["<database name>"]}`, or, when the origin's
+  storage passes `max_bytes`,
+  `{"origin":"<origin>","tooLarge":{"stage":"<estimate or read>","bytes":<bytes>,"largest":<part or null>}}`. Both are
+  the shapes of the sender's page reader (`readPageState`, `shared/read-page.js`): stage `estimate` when the origin's
+  IndexedDB on disk is more than 16 times `max_bytes` (nothing is read), stage `read` when the read passed
+  `max_bytes`, and `largest` the largest database read so far (`{"kind":"database","name":"<name>","bytes":<bytes>}`)
+  or `null`. `storage` holds `localStorage` and IndexedDB only, in C2's shape with its four fields: `session` is
+  always `{}` and `caches` always `[]` (the design's 6.2: never sessionStorage, never Cache Storage), so an `import`
+  takes it as it is. `skipped` names the databases that could not be opened or read. The page's key order stays.
+- How the receiver reads: C6's export (C6, the export): the restore page in reverse, in the first tab of a new window
+  of the default context that is not focused. The tab closes after the read, also after a failure. A failure
+  answers the step's name: `open tab`, `rules`, `attach`, `fetch enable`, `restore page` (also a page that does not
+  show `origin`), `codec`, `read storage`, `detach`, `close tab` or `end rules`.
+- One restore tab at a time. An export and an import never run at once in one receiver: channel `main` runs one
+  request at a time (above), and the two share one queue, so an `import` or an `export_storage` that comes while
+  the other still runs (for example after the link's `timeout`) waits until it ended. A request of the act, of the
+  fetch window or `set_scopes` waits behind an export that runs, as behind an import.
+- The wait: the daemon waits 120 s for `export_storage` (above), as for `import`. The link answers `timeout` at
+  115 s, and the export ends before 112 s, with the import's budget (C6, step 5).
+- The size. The answer is one res of channel `main`, so `MAX_TO_DAEMON` holds for it (above): an answer above it
+  goes as `too large`. With `max_bytes` near 8 MiB, an origin whose storage is just under `max_bytes` can give
+  `too large`, because the answer's other fields come on top.
+- The values go only in the answer, as an import's go only in its request: no log line, error or name of the receiver
+  holds a stored value or a field of the request.
+- The shared vector: `test/vectors/hello.json` (the feature).
 
 ### C5. The allowlist and the block
 
@@ -1595,7 +1637,7 @@ a repo profile's link; the daemon never sends it.
   restored that page from the cache (no request) in 3 of 3 runs, and the guard sent the tab to
   `about:blank` with one `blocked` (the removed host, the scope, `from` the page that the tab left).
 
-### C6. The restore page (the receiver's import)
+### C6. The restore page (the receiver's import and its storage export)
 
 1. Close every tab of the default context whose origin equals `origin` (a `blob:` page by its inner
    origin, as in C5's closing rule; they hold the state being replaced, and a page of the origin could
@@ -1670,6 +1712,34 @@ only after the rules are gone, so two imports never share rules 6 and 7; the 4 s
 (100 s, plus 4 s, plus two cleanups of 4 s each: 112 s, below 115 s). Until the rules go, C5's guard
 judges the tab by `domain`. The restore tab is in no scope; after the import its page stays while a
 list covers it (C5's closing rule), and it cannot navigate further or load new frames.
+
+**The export (C4, `export_storage`).** The storage export runs steps 2 to 5 in reverse for one `origin`, with no
+step 1: it closes no tab of the origin and changes no cookie.
+
+1. The tab: always the first tab of `windows.create({url: "about:blank", focused: false})` in the default context,
+   never a tab of an open window (the design's 6.3: a window with `focused: false`), so no window of a session or of
+   the operator gets a new active tab. A tab that Chrome opens in an incognito window fails the step ("open tab")
+   and closes, and so does a window that comes after the step's deadline. Then the import's rules (below) with the
+   origin's host as `domain`, `debugger.attach`, `Network.enable`, `Network.setBypassServiceWorker`, `Fetch.enable`
+   with `R`, `tabs.update` and the fulfil of `R`, as in step 2: no request reaches the site, and its service worker
+   does not answer.
+2. After `webNavigation.onCompleted` for `R`: `executeScript({files: ["lib/codec.js"]})`, then
+   `executeScript({func: readPageState, args: [max_bytes, origin, {"caches": false, "session": false}]})` (the
+   sender's reader, `shared/read-page.js`; one JSON string, so the page's key order stays). It reads `localStorage`
+   and every IndexedDB database of the origin, never sessionStorage or Cache Storage, and it stops at `max_bytes`
+   (`tooLarge`). A page that does not show `origin` fails "restore page".
+3. `Fetch.disable`, `debugger.detach`, then the receiver's close of the tab (in the removal queue, with C10's window
+   rule: when no other tab of the default context stays, an `about:blank` tab keeps the window open), then the end of
+   the import's rules: first the tab, then the rules. A close that does not end with the tab closed fails "close
+   tab".
+4. Any step that fails: detach, close the tab, end the rules, and answer `ok: false` with the step's name, as in
+   step 5. The deadlines are step 5's: 20 s for each step, 60 s for "read storage", 100 s for the whole export, and
+   at most 4 s for each cleanup call. One import or export at a time; a second waits (C4, the storage export).
+
+Each rule of C5 and C10 for the restore tab of a running import holds for the export's tab too: the flag around its
+`windows.create`, no attach and no detach of the bridge (C10), no sweep and no closing rule (C5), and C5's guard
+judges it by the origin's host. Its commit of `R` joins C5's record of the worker removal, as the restore page of an
+import does.
 
 ### C9. The two gateway routes, as the sender sees them
 
