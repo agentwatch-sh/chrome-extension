@@ -2,7 +2,8 @@
 // page storage. Page storage needs a document of the site's origin, so the
 // import opens a restore page: a URL of the origin that the debugger's Fetch
 // domain answers itself, so the site never sees it. The page side is
-// replacePageState (page-state.js).
+// replacePageState (page-state.js). The storage export (exporter.js, C4
+// export_storage) reads through the same restore tab (restoreRun).
 //
 // A failed step rejects with the step's name only; no error text and no
 // errors entry ever holds a cookie value or a storage value.
@@ -24,11 +25,12 @@ import { receiver } from "./receiver.js";
 // The link answers "timeout" at 115 s. Steps share 100 s; then the wait for
 // the restore tab's commit and the rules' end get at most 4 s each, and in a
 // failure each of the three cleanup calls (detach, close, the rules' end)
-// gets at most 4 s, so an import always ends before 112 s. Each step has
-// 20 s, except the page's write, which has 60 s.
+// gets at most 4 s, so an import or an export always ends before 112 s. Each
+// step has 20 s, except the page's write or read, which has 60 s.
 const STEP_MS = 20000;
-const WRITE_MS = 60000;
-const IMPORT_MS = 100000;
+export const PAGE_MS = 60000;
+const WRITE_MS = PAGE_MS;
+const RUN_MS = 100000;
 const CLEANUP_MS = 4000;
 const RULES_END_MS = 4000;
 
@@ -38,16 +40,21 @@ const RESTORE_HEADERS = [
 ];
 const RESTORE_BODY = '<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><title>agentwatch</title>';
 
-// One import at a time: each import starts after the one before it ended.
+// One restore tab at a time (C6 step 5, C4 export_storage): each import or
+// export starts after the one before it ended.
 let queue = Promise.resolve();
 
-export function importState(chrome, state, opts = {}) {
-  const run = queue.then(() => runImport(chrome, state, opts));
+export function oneRestoreAtATime(fn) {
+  const run = queue.then(fn);
   queue = run.then(
     () => {},
     () => {},
   );
   return run;
+}
+
+export function importState(chrome, state, opts = {}) {
+  return oneRestoreAtATime(() => runImport(chrome, state, opts));
 }
 
 function randomNonce() {
@@ -167,30 +174,32 @@ function leaveRestorePage(url) {
   setTimeout(() => location.replace(url), 0);
 }
 
-async function runImport(chrome, state, opts) {
-  if (!validState(state)) throw new Error("invalid state");
+// A run of the restore tab (C6 steps 2 to 5) for the import, and for the
+// storage export (exporter.js): its deadlines, its steps, the tab, the
+// restore page and the cleanup. origin: the restore page's origin.
+export function restoreRun(chrome, origin, opts) {
   const setTimer = opts.setTimer || ((fn, ms) => setTimeout(fn, ms));
   const clearTimer = opts.clearTimer || ((h) => clearTimeout(h));
   const nonce = opts.nonce || randomNonce;
-  const restoreUrl = state.origin + "/__agentwatch_restore_" + nonce() + "__";
+  const restoreUrl = origin + "/__agentwatch_restore_" + nonce() + "__";
 
   // The restore tab is never a bridge tab (C10): attach.js knows it from
-  // when its id is known until the import ends. From before tabs.create (or
+  // when its id is known until the run ends. From before tabs.create (or
   // windows.create) until then, a flag makes the eager attach of a new tab
   // wait (known clears it).
   const r = receiver(chrome);
   const att = r.att;
-  const ctx = { tabId: null, tabPending: null, attached: false, ruled: false, listeners: [], known: () => {} };
+  const ctx = { tabId: null, tabPending: null, attached: false, ruled: false, closed: false, listeners: [], known: () => {} };
   const listen = (event, fn) => {
     event.addListener(fn);
     ctx.listeners.push([event, fn]);
   };
 
-  let importHandle;
-  const importDeadline = new Promise((_, reject) => {
-    importHandle = setTimer(() => reject(new Error("deadline")), IMPORT_MS);
+  let runHandle;
+  const runDeadline = new Promise((_, reject) => {
+    runHandle = setTimer(() => reject(new Error("deadline")), RUN_MS);
   });
-  importDeadline.catch(() => {});
+  runDeadline.catch(() => {});
 
   // fn gets a signal; signal.aborted is true once the step has failed, so
   // work that is still running can stop.
@@ -203,7 +212,7 @@ async function runImport(chrome, state, opts) {
     const work = Promise.resolve().then(() => fn(signal));
     work.catch(() => {}); // a late failure after the deadline is ignored
     try {
-      return await Promise.race([work, stepDeadline, importDeadline]);
+      return await Promise.race([work, stepDeadline, runDeadline]);
     } catch {
       signal.aborted = true;
       throw new Error(name);
@@ -224,11 +233,124 @@ async function runImport(chrome, state, opts) {
   };
   // The receiver's close of the restore tab, in the removal queue.
   const closeTab = (tabId) => r.removals.closeOwn({ ids: [tabId] });
-  // The end of the import's rules; a failure fails the import (its tab then closes).
+  // The end of the import's rules; a failure fails the run (its tab then closes).
   const endRules = async () => {
     ctx.ruled = false;
     if (!(await bounded(() => r.rules.removeImport()))) throw new Error("end rules");
   };
+
+  // props null: the first tab of windows.create.
+  const openTab = async (signal, props, domain) => {
+    ctx.known = att.openingRestore();
+    try {
+      ctx.tabPending = props === null
+        ? Promise.resolve(chrome.windows.create({ url: "about:blank", focused: false })).then((win) => (win && Array.isArray(win.tabs) ? win.tabs[0] : null))
+        : chrome.tabs.create(props);
+      const tab = await ctx.tabPending;
+      if (!tab || typeof tab.id !== "number") throw new Error("no tab");
+      ctx.tabId = tab.id;
+      // A restore tab in an incognito window would read or write the page
+      // storage of the act's context: the step fails, and the tab closes.
+      if (tab.incognito === true) throw new Error("incognito");
+      // A tab that came after the deadline is closed, and the run has ended.
+      if (!signal.aborted) att.markRestore(tab.id, domain);
+      return tab.id;
+    } finally {
+      ctx.known();
+    }
+  };
+
+  // The import's rules (C5 rules 6 and 7), before the restore page's navigation.
+  const addRules = async (domain, tabId) => {
+    ctx.ruled = true;
+    await r.rules.addImport(domain, tabId);
+  };
+
+  // Set by the restore page step; a failed fulfill fails that step.
+  let restoreFailed = () => {};
+
+  // A service worker of the site must not answer the restore page.
+  // Chromium applies the bypass only for a client that enabled the Network
+  // domain (measured on Chromium 156: without Network.enable the site's
+  // worker answered the restore page).
+  const enableFetch = async (tabId) => {
+    const target = { tabId };
+    listen(chrome.debugger.onEvent, (source, method, params) => {
+      if (!source || source.tabId !== tabId || method !== "Fetch.requestPaused" || !params) return;
+      const url = params.request && params.request.url;
+      if (url === restoreUrl) {
+        Promise.resolve()
+          .then(() =>
+            chrome.debugger.sendCommand(target, "Fetch.fulfillRequest", {
+              requestId: params.requestId,
+              responseCode: 200,
+              responseHeaders: RESTORE_HEADERS,
+              body: btoa(RESTORE_BODY),
+            }))
+          .catch(() => restoreFailed());
+      } else {
+        Promise.resolve()
+          .then(() => chrome.debugger.sendCommand(target, "Fetch.continueRequest", { requestId: params.requestId }))
+          .catch(() => {});
+      }
+    });
+    await chrome.debugger.sendCommand(target, "Network.enable", {});
+    await chrome.debugger.sendCommand(target, "Network.setBypassServiceWorker", { bypass: true });
+    await chrome.debugger.sendCommand(target, "Fetch.enable", {
+      patterns: [{ urlPattern: restoreUrl, requestStage: "Request" }],
+    });
+  };
+
+  const loadPage = (tabId) =>
+    new Promise((resolve, reject) => {
+      const ours = (d) => d && d.tabId === tabId && d.frameId === 0 && d.url === restoreUrl;
+      restoreFailed = () => reject(new Error("not fulfilled"));
+      listen(chrome.webNavigation.onCompleted, (d) => {
+        if (ours(d)) resolve();
+      });
+      listen(chrome.webNavigation.onErrorOccurred, (d) => {
+        if (ours(d)) reject(new Error("navigation failed"));
+      });
+      Promise.resolve()
+        .then(() => chrome.tabs.update(tabId, { url: restoreUrl }))
+        .catch(() => reject(new Error("update failed")));
+    });
+
+  const detach = async (tabId) => {
+    await chrome.debugger.sendCommand({ tabId }, "Fetch.disable");
+    // The detach ends this client's Network domain (and with it the service
+    // worker bypass) and its Fetch domain.
+    await att.detachRestore(tabId);
+    ctx.attached = false;
+  };
+
+  const cleanup = async () => {
+    if (ctx.attached) await bounded(() => att.detachRestore(ctx.tabId));
+    if (ctx.tabId !== null) {
+      if (!ctx.closed) await bounded(() => closeTab(ctx.tabId));
+    } else if (ctx.tabPending) {
+      // The tab came after its step's deadline: close it when it comes.
+      Promise.resolve(ctx.tabPending)
+        .then((tab) => (tab && typeof tab.id === "number" ? closeTab(tab.id) : null))
+        .catch(() => {});
+    }
+    if (ctx.ruled) await bounded(() => r.rules.removeImport());
+  };
+
+  const end = () => {
+    ctx.known(); // a tabs.create or windows.create that passed its deadline
+    for (const [event, fn] of ctx.listeners) event.removeListener(fn);
+    if (ctx.tabId !== null) att.clearRestore(ctx.tabId);
+    clearTimer(runHandle);
+  };
+
+  return { restoreUrl, r, att, ctx, listen, step, bounded, closeTab, endRules, openTab, addRules, enableFetch, loadPage, detach, cleanup, end };
+}
+
+async function runImport(chrome, state, opts) {
+  if (!validState(state)) throw new Error("invalid state");
+  const run = restoreRun(chrome, state.origin, opts);
+  const { restoreUrl, r, att, ctx, listen, step, bounded, endRules } = run;
 
   try {
     // Tabs of the origin hold the state being replaced (an open IndexedDB
@@ -271,85 +393,18 @@ async function runImport(chrome, state, opts) {
       const regular = afterClose.filter((t) => t && t.incognito !== true && normal.has(t.windowId));
       const newWindow = regular.length === 0;
       const restoreWindow = afterClose.some((t) => t && t.incognito === true) && !newWindow ? regular.at(-1).windowId : null;
-      ctx.known = att.openingRestore();
-      try {
-        const props = restoreWindow === null ? { url: "about:blank", active: true } : { url: "about:blank", active: true, windowId: restoreWindow };
-        ctx.tabPending = newWindow
-          ? Promise.resolve(chrome.windows.create({ url: "about:blank", focused: false })).then((win) => (win && Array.isArray(win.tabs) ? win.tabs[0] : null))
-          : chrome.tabs.create(props);
-        const tab = await ctx.tabPending;
-        if (!tab || typeof tab.id !== "number") throw new Error("no tab");
-        ctx.tabId = tab.id;
-        // A restore tab in an incognito window would write the page storage
-        // into the act's context: the step fails, and the tab closes.
-        if (tab.incognito === true) throw new Error("incognito");
-        // A tab that came after the deadline is closed, and the import has ended.
-        if (!signal.aborted) att.markRestore(tab.id, state.domain);
-        return tab.id;
-      } finally {
-        ctx.known();
-      }
+      const props = restoreWindow === null ? { url: "about:blank", active: true } : { url: "about:blank", active: true, windowId: restoreWindow };
+      return run.openTab(signal, newWindow ? null : props, state.domain);
     });
-    const target = { tabId };
 
-    // The import's rules, before the restore page's navigation.
-    await step("rules", async () => {
-      ctx.ruled = true;
-      await r.rules.addImport(state.domain, tabId);
-    });
+    await step("rules", () => run.addRules(state.domain, tabId));
 
     await step("attach", () => att.attachRestore(tabId));
     ctx.attached = true;
 
-    // Set by the restore page step; a failed fulfill fails that step.
-    let restoreFailed = () => {};
-    const onDebuggerEvent = (source, method, params) => {
-      if (!source || source.tabId !== tabId || method !== "Fetch.requestPaused" || !params) return;
-      const url = params.request && params.request.url;
-      if (url === restoreUrl) {
-        Promise.resolve()
-          .then(() =>
-            chrome.debugger.sendCommand(target, "Fetch.fulfillRequest", {
-              requestId: params.requestId,
-              responseCode: 200,
-              responseHeaders: RESTORE_HEADERS,
-              body: btoa(RESTORE_BODY),
-            }))
-          .catch(() => restoreFailed());
-      } else {
-        Promise.resolve()
-          .then(() => chrome.debugger.sendCommand(target, "Fetch.continueRequest", { requestId: params.requestId }))
-          .catch(() => {});
-      }
-    };
+    await step("fetch enable", () => run.enableFetch(tabId));
 
-    // A service worker of the site must not answer the restore page.
-    // Chromium applies the bypass only for a client that enabled the Network
-    // domain (measured on Chromium 156: without Network.enable the site's
-    // worker answered the restore page).
-    await step("fetch enable", async () => {
-      listen(chrome.debugger.onEvent, onDebuggerEvent);
-      await chrome.debugger.sendCommand(target, "Network.enable", {});
-      await chrome.debugger.sendCommand(target, "Network.setBypassServiceWorker", { bypass: true });
-      await chrome.debugger.sendCommand(target, "Fetch.enable", {
-        patterns: [{ urlPattern: restoreUrl, requestStage: "Request" }],
-      });
-    });
-
-    await step("restore page", () =>
-      new Promise((resolve, reject) => {
-        const ours = (d) => d && d.tabId === tabId && d.frameId === 0 && d.url === restoreUrl;
-        restoreFailed = () => reject(new Error("not fulfilled"));
-        listen(chrome.webNavigation.onCompleted, (d) => {
-          if (ours(d)) resolve();
-        });
-        listen(chrome.webNavigation.onErrorOccurred, (d) => {
-          if (ours(d)) reject(new Error("navigation failed"));
-        });
-        Promise.resolve()
-          .then(() => chrome.tabs.update(tabId, { url: restoreUrl }))
-          .catch(() => reject(new Error("update failed")));
-      }));
+    await step("restore page", () => run.loadPage(tabId));
 
     await step("codec", () => chrome.scripting.executeScript({ target: { tabId }, files: ["lib/codec.js"] }));
 
@@ -367,13 +422,7 @@ async function runImport(chrome, state, opts) {
     );
     if (page.fatal) throw new Error("restore page");
 
-    await step("detach", async () => {
-      await chrome.debugger.sendCommand(target, "Fetch.disable");
-      // The detach ends this client's Network domain (and with it the service
-      // worker bypass) and its Fetch domain.
-      await att.detachRestore(tabId);
-      ctx.attached = false;
-    });
+    await step("detach", () => run.detach(tabId));
 
     // The rules end at the restore tab's first main-frame commit or error
     // after the last step (not matched to state.url: a redirect commits
@@ -407,21 +456,9 @@ async function runImport(chrome, state, opts) {
     // e is always an Error with a step's name: every statement that can throw
     // runs in a step (or is endRules), and a page that is not the restore
     // page fails "restore page".
-    if (ctx.attached) await bounded(() => att.detachRestore(ctx.tabId));
-    if (ctx.tabId !== null) {
-      await bounded(() => closeTab(ctx.tabId));
-    } else if (ctx.tabPending) {
-      // The tab came after its step's deadline: close it when it comes.
-      Promise.resolve(ctx.tabPending)
-        .then((tab) => (tab && typeof tab.id === "number" ? closeTab(tab.id) : null))
-        .catch(() => {});
-    }
-    if (ctx.ruled) await bounded(() => r.rules.removeImport());
+    await run.cleanup();
     throw e;
   } finally {
-    ctx.known(); // a tabs.create or windows.create that passed its deadline
-    for (const [event, fn] of ctx.listeners) event.removeListener(fn);
-    if (ctx.tabId !== null) att.clearRestore(ctx.tabId);
-    clearTimer(importHandle);
+    run.end();
   }
 }
