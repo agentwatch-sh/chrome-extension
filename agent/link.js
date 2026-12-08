@@ -5,7 +5,12 @@
 import { CHANNELS, ChannelJoiner, MAX_RESULT, RESULT_PART_BYTES, jsonTooLarge, splitBytes } from "./wire.js";
 
 const HOST_NAME = "sh.agentwatch.browser";
-const MAX_DELAY_MS = 30000;
+// Chrome stops a worker after 30 s with no event and no extension API call, and
+// a pending timer does not keep it: a reconnect timer of 30 s or more can die
+// with the worker. In a Chrome with no window no tab event starts the worker
+// again, so the cap stays 10 s below that limit; each connectNative call
+// restarts the idle time.
+const MAX_DELAY_MS = 20000;
 // The daemon waits 10 s (ping, set_scopes) and 120 s (import); answer just before.
 // A set_scopes that runs longer goes on (allowlist.js runs one at a time),
 // and the daemon sends its object again. The bridge sets the wait of each
