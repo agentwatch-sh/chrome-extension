@@ -261,6 +261,7 @@ export function makeFakeChrome() {
     downloads: {
       search: rec("downloads.search", async () => []),
       cancel: rec("downloads.cancel", async () => {}),
+      erase: rec("downloads.erase", async () => []),
       onCreated: makeEvent(),
       onChanged: makeEvent(),
     },

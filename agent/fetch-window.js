@@ -20,11 +20,11 @@
 // fetch tab.
 //
 // - The fetch window: the receiver must be allowed in incognito; before it
-//   opens one, it ends a left fetch window (its windows, its tabs and its
-//   rules), and it refuses while any other incognito tab is open (an act's,
-//   the operator's: all incognito windows share one context). The act's work
-//   and the fetch's work run in one chain (Receiver.serial), so an act
-//   window and a fetch window never both open. The copy holds
+//   opens one, it ends a left job window and a left fetch window (its
+//   windows, its tabs and its rules), and it refuses while any other
+//   incognito tab is open (an act's, the operator's: all incognito windows
+//   share one context). The act's, the fetch's and the job's work run in one
+//   chain (Receiver.serial), so no two private windows ever open. The copy holds
 //   "fetch:<windowId>" for each fetch window, so a worker that starts again
 //   closes it.
 // - fetch_end (C4, channel main): every fetch tab closes first, then the
@@ -33,10 +33,10 @@
 // - A download of a fetch window is cancelled by the receiver (review-168
 //   B2): Chrome's DownloadItem names no tab, so each incognito download goes
 //   while the fetch window's state is there (its window, a fetch tab or its
-//   rules), except while an act tab is open and no fetch tab is: an act
-//   window and a fetch window each open only while no incognito tab is
-//   open, so such a download is the act's or the operator's (re-check 46C
-//   note 3). The limits (C10): a private window that the operator opens
+//   rules), except while an act tab or a job tab is open and no fetch tab
+//   is: each private window opens only while no incognito tab is open, so
+//   such a download is the act's, the job's or the operator's (re-check 46C
+//   note 3; C10, the job window). The limits (C10): a private window that the operator opens
 //   while a fetch tab is open shares the fetch's context, and its downloads
 //   go too; while only left rules are there, its downloads still go, except
 //   while an act tab is open; and a small download can complete before the
@@ -101,6 +101,12 @@ export class FetchWindow {
     return r.serial(async () => {
       if (!(await allowed)) throw new Error(NO_INCOGNITO);
       if (op.stale()) throw new Error("detached");
+      // A left job window goes first (C10, the job window).
+      try {
+        await r.job.endLeft();
+      } catch {
+        throw new Error(ANOTHER_PRIVATE);
+      }
       // A left fetch window (a crash of the service, a fetch that did not
       // end): its windows, its popups and its rules go first. A tab of it
       // that stays open is another private window; rules that do not go
@@ -183,12 +189,13 @@ export class FetchWindow {
     // key fetchtab:<id>, and an incognito tab whose opener is one of them (a
     // popup whose navigation target has not come yet).
     const known = (id) => r.map.wasFetch(id) || tabs.has(id);
-    // The start's sweep takes every incognito tab but an act tab of this
-    // worker and a popup of one: a fetch never ends an act, also when a
-    // failed start's sweep is still owed (review-46 N3).
+    // The start's sweep takes every incognito tab but an act tab or a job tab
+    // of this worker and a popup of one: a fetch never ends an act or a job
+    // window, also when a failed start's sweep is still owed (review-46 N3).
     const sweepAll = this.#sweepAll;
-    const ofAct = (t) => r.map.wasAct(t.id) || (Number.isInteger(t.openerTabId) && r.map.wasAct(t.openerTabId));
-    const ofFetch = (t) => t && Number.isInteger(t.id) && (r.map.isFetch(t.id) || (t.incognito === true && ((sweepAll && !ofAct(t)) ||
+    const other = (id) => Number.isInteger(id) && (r.map.wasAct(id) || r.map.wasJob(id));
+    const ofOther = (t) => other(t.id) || other(t.openerTabId);
+    const ofFetch = (t) => t && Number.isInteger(t.id) && (r.map.isFetch(t.id) || (t.incognito === true && ((sweepAll && !ofOther(t)) ||
       windows.has(t.windowId) || tabs.has(t.id) || (Number.isInteger(t.openerTabId) && known(t.openerTabId)))));
     let closed = 0;
     if (sweepAll || windows.size > 0 || tabs.size > 0 || r.map.fetches().length > 0) {
@@ -226,14 +233,16 @@ export class FetchWindow {
 
   // downloads.onCreated: an incognito download while a fetch window, a fetch
   // tab or the fetch window's rules are there can be the fetch's, and the
-  // receiver cancels it at once; while an act tab is open and no fetch tab
-  // is (left rules: for example those of a fetch_end that answered rules
-  // not removed, or of a link change's or a start's end that did not remove
-  // them), it is the act's or the operator's, and it stays. A cancel that
-  // fails logs one line with no URL; the item's own state shows the rest.
+  // receiver cancels it at once; while an act tab or a job tab is open and no
+  // fetch tab is (left rules: for example those of a fetch_end that answered
+  // rules not removed, or of a link change's or a start's end that did not
+  // remove them), it is the act's, the job's or the operator's, and it stays.
+  // A cancel that fails logs one line with no URL; the item's own state
+  // shows the rest.
   downloadCreated(item) {
     if (!item || item.incognito !== true || !Number.isInteger(item.id) || !this.open) return;
-    if (this.#r.map.acts().length > 0 && this.#r.map.fetches().length === 0) return;
+    const map = this.#r.map;
+    if ((map.acts().length > 0 || map.jobs().length > 0) && map.fetches().length === 0) return;
     void call(() => this.#chrome.downloads.cancel(item.id)).catch(() => console.warn("agentwatch receiver: a download of the fetch window was not cancelled"));
   }
 

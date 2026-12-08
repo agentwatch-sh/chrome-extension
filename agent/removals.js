@@ -105,15 +105,21 @@ export class Removals {
   #att;
   #map;
   #clock;
+  #closable;
+  #bareJob;
   #chain = Promise.resolve();
   #pending = new Map(); // tabId -> Set(Close)
   #gates = new Map(); // tabId -> a promise: the later commands of the tab wait for it
 
-  constructor(chrome, { att, map, clock }) {
+  // closable(tabId): an incognito tab that a client may close all the same (a job popup: job-window.js).
+  // bareJob(): true when a job's closes have no window rule (on a Mac: C10, the window rule).
+  constructor(chrome, { att, map, clock, closable = () => false, bareJob = async () => false }) {
     this.#chrome = chrome;
     this.#att = att;
     this.#map = map;
     this.#clock = clock;
+    this.#closable = closable;
+    this.#bareJob = bareJob;
   }
 
   isPending(tabId) {
@@ -178,8 +184,9 @@ export class Removals {
   // One item: the query, the window rule, the closes, the wait. ids: the
   // item's tabs, or select(tabs) picks them from the query. start(tabId)
   // starts one close and gives its Close. Gives {closes, error}: error when
-  // the query or the window rule failed (then no close started).
-  async #item({ ids = null, select = null, start, refuse = null }) {
+  // the query or the window rule failed (then no close started). windowRule
+  // false: the item opens no tab and no window (a job's closes on a Mac).
+  async #item({ ids = null, select = null, start, refuse = null, windowRule = true }) {
     const q = await this.#limit(() => this.#chrome.tabs.query({}));
     if (!q.ok) return { closes: [], error: q.error };
     const tabs = (Array.isArray(q.value) ? q.value : []).filter((t) => t && Number.isInteger(t.id));
@@ -192,7 +199,7 @@ export class Removals {
     const open = mine.filter((id) => byId.has(id));
     const regular = (t) => t.incognito !== true;
     const stays = tabs.some((t) => !mine.includes(t.id) && !this.isPending(t.id) && regular(t));
-    if (open.length > 0 && !stays) {
+    if (windowRule && open.length > 0 && !stays) {
       const last = open.map((id) => byId.get(id)).filter(regular).at(-1);
       const blank = last
         ? await this.#limit(() => this.#chrome.tabs.create({ windowId: last.windowId, url: "about:blank", active: false }))
@@ -361,9 +368,9 @@ export class Removals {
   // Gives {closed, left, pending, error}: the tabs that closed in the item's
   // wait, the others (failed or still pending), of those the ones still
   // pending, and the error of the window rule (its query or its tab).
-  closeOwn({ ids = null, select = null, after = null }) {
+  closeOwn({ ids = null, select = null, after = null, windowRule = true }) {
     return this.#enqueue(async () => {
-      const r = await this.#item({ ids, select, start: (id) => this.#receiverClose(id) });
+      const r = await this.#item({ ids, select, start: (id) => this.#receiverClose(id), windowRule });
       const closed = r.closes.filter((c) => c.done && c.closed).map((c) => c.tabId);
       const left = r.closes.filter((c) => !(c.done && c.closed)).map((c) => c.tabId);
       const pending = r.closes.filter((c) => !c.done).map((c) => c.tabId);
@@ -383,11 +390,13 @@ export class Removals {
       if (op.stale()) return answer.reject(stale());
       if (op.expired) return answer.reject(new Error("timeout"));
       // The orphan set's check (and the restore tab's and the mark's) when the item starts.
-      if (this.#map.isOrphan(tabId) || this.#map.isMarked(tabId) || this.#att.isRestoreTab(tabId) || this.#map.isIncognito(tabId)) return answer.reject(new Error(NOT_AGENT_TAB));
+      const closable = this.#closable(tabId);
+      if (this.#map.isOrphan(tabId) || this.#map.isMarked(tabId) || this.#att.isRestoreTab(tabId) || (this.#map.isIncognito(tabId) && !closable)) return answer.reject(new Error(NOT_AGENT_TAB));
       // The item's own read refuses an incognito tab too: also one that the
       // map does not know (a start whose read failed; review-ce44b R2).
-      const refuse = (tabs) => (tabs.some((t) => t.id === tabId && t.incognito === true) ? NOT_AGENT_TAB : null);
-      const r = await this.#item({ ids: [tabId], start: (id) => this.#receiverClose(id), refuse });
+      const refuse = (tabs) => (!closable && tabs.some((t) => t.id === tabId && t.incognito === true) ? NOT_AGENT_TAB : null);
+      const windowRule = !(closable && (await this.#bareJob()));
+      const r = await this.#item({ ids: [tabId], start: (id) => this.#receiverClose(id), refuse, windowRule });
       if (r.error) return answer.reject(r.error);
       const c = r.closes[0];
       void c.ended.then(() => (c.closed ? answer.resolve(null) : answer.reject(c.error ?? new Error("close failed"))));
@@ -466,7 +475,8 @@ export class Removals {
         });
         return c;
       };
-      const r = await this.#item({ ids: [tabId], start });
+      const windowRule = !(this.#closable(tabId) && (await this.#bareJob()));
+      const r = await this.#item({ ids: [tabId], start, windowRule });
       if (r.error) {
         openGate();
         answer.reject(r.error);

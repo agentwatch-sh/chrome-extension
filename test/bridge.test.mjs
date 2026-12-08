@@ -157,7 +157,11 @@ async function requestVectors(s, vectors, { before = () => {}, during = async ()
 
 test("each request vector makes its chrome call and gets the vector's res", async () => {
   const s = await setup({ tabs: [{ id: 7, windowId: 1, url: "https://a.example/" }] });
-  await requestVectors(s, V.requests.filter((v) => !newOp(v) && !perScopeRequest(v)));
+  // downloads.erase reads its item first (C10, the job window): the vector's item.
+  const before = (v) => {
+    if (v.item) s.f.impl["downloads.search"] = async () => [structuredClone(v.item)];
+  };
+  await requestVectors(s, V.requests.filter((v) => !newOp(v) && !perScopeRequest(v)), { before });
 });
 
 test("bridge.tabScopes is C10's op, and its request vector gets the vector's res: tabs 9 and 12 of the map (restored from the copy)", async () => {

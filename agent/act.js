@@ -111,18 +111,54 @@ function ofDomain(plain, parted, domain) {
   });
 }
 
-// One cookie of chrome.cookies in C2's form (as the sender builds it).
-// A pay act's domain (pay_cookies_copy, pay_merchant_block): a host with at least one dot and no IP literal, so that
-// a bare public suffix such as "com" never names every site of it (the receiver has no public suffix list: the
-// service sends only a registrable domain; the daemon lead's review of chrome-extension#54).
+// A pay act's domain (pay_cookies_copy, pay_merchant_block) and a job's site (job_cookies): a host with at least one
+// dot and no IP literal, so that a bare public suffix such as "com" never names every site of it (the receiver has no
+// public suffix list: the service sends only a registrable domain; the daemon lead's review of chrome-extension#54).
 // The rule holds for the domain without one leading dot (".shop.example" reads as "shop.example", as in the cookie
 // filter), so ".com" is a bare suffix too, and a second leading dot is refused (board ab-dkr).
-function isPayDomain(d) {
+export function isPayDomain(d) {
   if (typeof d !== "string") return false;
   const bare = d.replace(/^\./, "");
   return !bare.startsWith(".") && isHost(bare) && bare.includes(".") && !/^[0-9.]+$/.test(bare) && !bare.includes(":");
 }
 
+// The cookies of a domain and its subdomains in the default context's store, httpOnly and partitioned ones included,
+// written into the cookie store whose tabIds hold tab (an act tab's or a job tab's, never the default store). The
+// one read of the default store that the receiver makes (pay_cookies_copy and job_cookies, C4): no value leaves the
+// receiver. Gives the count of the cookies written.
+export async function copyDefaultCookies(chrome, tab, domain) {
+  let stores;
+  try {
+    stores = await call(() => chrome.cookies.getAllCookieStores());
+  } catch {
+    throw new Error(COOKIES_FAILED);
+  }
+  const store = (Array.isArray(stores) ? stores : []).find((s) => s && typeof s.id === "string" && Array.isArray(s.tabIds) && s.tabIds.includes(tab));
+  if (!store || store.id === DEFAULT_STORE) throw new Error(NO_STORE);
+  let count = 0;
+  try {
+    const plain = await chrome.cookies.getAll({ domain, storeId: DEFAULT_STORE });
+    const parted = await chrome.cookies.getAll({ domain, storeId: DEFAULT_STORE, partitionKey: {} });
+    for (const c of ofDomain(plain, parted, domain)) {
+      const host = String(c.domain ?? "").replace(/^\./, "");
+      const details = {
+        url: (c.secure ? "https://" : "http://") + host + (c.path || "/"),
+        name: c.name, value: c.value, path: c.path, secure: c.secure, httpOnly: c.httpOnly, storeId: store.id,
+      };
+      if (!c.hostOnly) details.domain = c.domain;
+      if (c.sameSite && c.sameSite !== "unspecified") details.sameSite = c.sameSite;
+      if (!c.session && typeof c.expirationDate === "number") details.expirationDate = c.expirationDate;
+      if (c.partitionKey) details.partitionKey = c.partitionKey;
+      await chrome.cookies.set(details);
+      count += 1;
+    }
+  } catch {
+    throw new Error(COOKIES_FAILED);
+  }
+  return count;
+}
+
+// One cookie of chrome.cookies in C2's form (as the sender builds it).
 export function toPayloadCookie(c) {
   const out = {
     name: c.name, value: c.value, domain: c.domain, hostOnly: !!c.hostOnly, path: c.path,
@@ -171,8 +207,8 @@ export class Act {
   }
 
   // The act's work runs one at a time: the window, the rules, the cookies,
-  // the end; in one chain with the fetch window's work (Receiver.serial), so
-  // an act window and a fetch window never both open.
+  // the end; in one chain with the fetch window's and the job window's work
+  // (Receiver.serial), so no two private windows ever open.
   #run(fn) {
     return this.#r.serial(fn);
   }
@@ -191,6 +227,12 @@ export class Act {
     return this.#run(async () => {
       if (!(await allowed)) throw new Error(NO_INCOGNITO);
       if (op.stale()) throw new Error("detached");
+      // A left job window goes first: it holds no secret of an act (C10, the job window).
+      try {
+        await r.job.endLeft();
+      } catch {
+        throw new Error(ANOTHER_PRIVATE);
+      }
       // A left act: its windows, its popups and its rules go first. A tab of
       // it that stays open is another private window; rules that do not go
       // answer their own text (review-ce44 N6).
@@ -308,36 +350,7 @@ export class Act {
       const { tab, domain } = req;
       if (!Number.isInteger(tab) || tab < 0 || !isPayDomain(domain)) throw new Error(BAD_REQUEST);
       if (!this.#r.map.isAct(tab)) throw new Error(NOT_ACT_TAB);
-      let stores;
-      try {
-        stores = await call(() => this.#chrome.cookies.getAllCookieStores());
-      } catch {
-        throw new Error(COOKIES_FAILED);
-      }
-      const store = (Array.isArray(stores) ? stores : []).find((s) => s && typeof s.id === "string" && Array.isArray(s.tabIds) && s.tabIds.includes(tab));
-      // The act tab's store is never the default store.
-      if (!store || store.id === DEFAULT_STORE) throw new Error(NO_STORE);
-      let count = 0;
-      try {
-        const plain = await this.#chrome.cookies.getAll({ domain, storeId: DEFAULT_STORE });
-        const parted = await this.#chrome.cookies.getAll({ domain, storeId: DEFAULT_STORE, partitionKey: {} });
-        for (const c of ofDomain(plain, parted, domain)) {
-          const host = String(c.domain ?? "").replace(/^\./, "");
-          const details = {
-            url: (c.secure ? "https://" : "http://") + host + (c.path || "/"),
-            name: c.name, value: c.value, path: c.path, secure: c.secure, httpOnly: c.httpOnly, storeId: store.id,
-          };
-          if (!c.hostOnly) details.domain = c.domain;
-          if (c.sameSite && c.sameSite !== "unspecified") details.sameSite = c.sameSite;
-          if (!c.session && typeof c.expirationDate === "number") details.expirationDate = c.expirationDate;
-          if (c.partitionKey) details.partitionKey = c.partitionKey;
-          await this.#chrome.cookies.set(details);
-          count += 1;
-        }
-      } catch {
-        throw new Error(COOKIES_FAILED);
-      }
-      return { count };
+      return { count: await copyDefaultCookies(this.#chrome, tab, domain) };
     });
   }
 
@@ -386,12 +399,14 @@ export class Act {
     // acttab:<id>, and an incognito tab whose opener is one of them (a popup
     // whose navigation target has not come yet; review-ce44 N2).
     const known = (id) => r.map.isAct(id) || r.map.wasAct(id) || tabs.has(id);
-    // The start's sweep takes every incognito tab but a fetch tab of this
-    // worker and a popup of one: an act never ends a fetch window, also when
-    // a failed start's sweep is still owed (review-46 N3).
+    // The start's sweep takes every incognito tab but a fetch tab or a job
+    // tab of this worker and a popup of one: an act never ends a fetch window
+    // or a job window, also when a failed start's sweep is still owed
+    // (review-46 N3).
     const sweepAll = this.#sweepAll;
-    const ofFetch = (t) => r.map.wasFetch(t.id) || (Number.isInteger(t.openerTabId) && r.map.wasFetch(t.openerTabId));
-    const ofAct = (t) => t && Number.isInteger(t.id) && (r.map.isAct(t.id) || (t.incognito === true && ((sweepAll && !ofFetch(t)) ||
+    const other = (id) => Number.isInteger(id) && (r.map.wasFetch(id) || r.map.wasJob(id));
+    const ofOther = (t) => other(t.id) || other(t.openerTabId);
+    const ofAct = (t) => t && Number.isInteger(t.id) && (r.map.isAct(t.id) || (t.incognito === true && ((sweepAll && !ofOther(t)) ||
       windows.has(t.windowId) || tabs.has(t.id) || (Number.isInteger(t.openerTabId) && known(t.openerTabId)))));
     let closed = 0;
     if (sweepAll || windows.size > 0 || tabs.size > 0 || r.map.acts().length > 0) {
