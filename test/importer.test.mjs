@@ -9,11 +9,28 @@ import { replacePageState } from "../agent/page-state.js";
 import { makeFakeChrome as makeFake } from "./fake-chrome.mjs";
 
 // The fake chrome, where a tab of tabs.create has a target: the receiver's close (C10) of the
-// restore tab is Target.closeTarget, and the tab's tabs.onRemoved comes.
+// restore tab is Target.closeTarget, and the tab's tabs.onRemoved comes. It has one window of the
+// default context with a tab of another origin, so the restore tab comes from tabs.create (C6 step 2);
+// a test that sets its own tabs replaces it.
+const OTHER_TAB = { id: 99, windowId: 1, url: "https://other.localhost/" };
 function makeFakeChrome() {
   const f = makeFake();
   f.trackNewTabs = true;
+  f.setTabs([{ ...OTHER_TAB }]);
   return f;
+}
+// windows.create gives a new window of the default context whose one tab is open, with a target, so
+// the receiver's close can close it: windowId and tabId first, then one more per call. incognito:
+// the first window is of the act's context instead.
+function newWindows(f, { windowId = 5, tabId = 71, incognito = false } = {}) {
+  let n = 0;
+  f.impl["windows.create"] = async (data) => {
+    const tab = { id: tabId + n, windowId: windowId + n, url: data.url, incognito: incognito && n === 0, active: true };
+    n += 1;
+    f.tabs_.push({ ...tab });
+    f.targets_.push({ id: "T" + tab.id, tabId: tab.id, type: "page", attached: false });
+    return { id: tab.windowId, focused: false, incognito: tab.incognito, type: "normal", tabs: [tab] };
+  };
 }
 // The tabs that the receiver's close closed: by Target.closeTarget (its tab), or by its fallback,
 // chrome.tabs.remove.
@@ -150,6 +167,7 @@ test("the import follows C6 in order and sums the counts", async () => {
     "cookies.getAll", "cookies.getAll",
     "cookies.remove", "cookies.remove",
     "cookies.set", "cookies.set",
+    "windows.getAll", // the normal windows of the default context
     "tabs.create",
     "declarativeNetRequest.updateSessionRules",
     "debugger.attach",
@@ -682,11 +700,20 @@ test("the browser's last window gets an about:blank first", async () => {
   const f = makeFakeChrome();
   f.setTabs([{ id: 1, windowId: 3, url: ORIGIN + "/a" }, { id: 2, windowId: 3, url: ORIGIN + "/b" }]);
   f.targets_ = [1, 2].map((id) => ({ id: "T" + id, tabId: id, type: "page", attached: false }));
+  // The window rule's about:blank tab stays open, so the step's second read finds it.
+  f.impl["tabs.create"] = async (props) => {
+    const tab = { id: 900 + f.calls.length, ...props };
+    if (props.active === false) f.tabs_.push({ id: tab.id, windowId: props.windowId, url: props.url });
+    return tab;
+  };
   const result = await importState(f.chrome, makeState(), opts());
   assert.equal(result.tabs_closed, 2);
   assert.deepEqual(f.callsTo("tabs.create")[0], [{ windowId: 3, url: "about:blank", active: false }]);
   const order = f.calls.map(([p, a]) => (p === "debugger.sendCommand" ? a[1] : p));
   assert.ok(order.indexOf("tabs.create") < order.indexOf("Target.closeTarget"));
+  // That tab is of the default context: the restore tab comes from tabs.create, as in a Chrome with a window.
+  assert.deepEqual(f.callsTo("tabs.create")[1], [{ url: "about:blank", active: true }]);
+  assert.deepEqual(f.callsTo("windows.create"), []);
 });
 
 test("a window with other tabs gets no about:blank; a tab already gone does not count", async () => {
@@ -850,6 +877,140 @@ test("a tab query that fails rejects with close tabs and opens no restore tab", 
   };
   await rejectsWith(importState(f.chrome, makeState(), opts()), "close tabs");
   assert.equal(f.callsTo("tabs.create").length, 0);
+});
+
+// ---- C6 step 2 in a Chrome with no tab of the default context (started with --no-startup-window) ----
+
+test("with no tab of the default context, the restore tab is the first tab of a new window that is not focused: windows.create, and no tabs.create", async () => {
+  const f = makeFakeChrome();
+  f.setTabs([]);
+  newWindows(f);
+  const att = attachments(f.chrome);
+  const opening = [];
+  const create = f.impl["windows.create"];
+  f.impl["windows.create"] = (data) => {
+    opening.push(att.restoreOpening);
+    return create(data);
+  };
+  const result = await importState(f.chrome, makeState(), opts());
+  assert.equal(result.cookies_set, 2);
+  assert.deepEqual(f.callsTo("windows.create"), [[{ url: "about:blank", focused: false }]]);
+  assert.deepEqual(f.callsTo("tabs.create"), []);
+  assert.deepEqual(opening, [true], "the eager attach of a new tab waits while the window opens");
+  const names = f.calls.filter(([p]) => !p.startsWith("runtime.") && !p.startsWith("port.")).map(describeCall);
+  assert.deepEqual(names.slice(names.indexOf("windows.create"), names.indexOf("tabs.update") + 1), [
+    "windows.create",
+    "declarativeNetRequest.updateSessionRules",
+    "debugger.attach",
+    "debugger.sendCommand Network.enable",
+    "debugger.sendCommand Network.setBypassServiceWorker",
+    "debugger.sendCommand Fetch.enable",
+    "tabs.update",
+  ]);
+  assert.ok(names.indexOf("cookies.set") < names.indexOf("windows.create"), "after the cookie swap");
+  // The window's first tab is the restore tab, with the import's rules, its attach and its navigation.
+  assert.deepEqual(ruleCalls(f)[0], { removeRuleIds: [6, 7], addRules: importRules("app.localhost", 71) });
+  assert.deepEqual(f.callsTo("debugger.attach"), [[{ tabId: 71 }, "1.3"]]);
+  assert.deepEqual(f.callsTo("tabs.update"), [[71, { url: R }]]);
+  assert.deepEqual(closesOf(f), [], "the restore tab stays open on the site");
+  assert.equal(att.isRestoreTab(71), false);
+  assert.equal(att.restoreOpening, false);
+});
+
+test("with no tab of the default context, a later step that fails closes the new window's restore tab", async () => {
+  const f = makeFakeChrome();
+  f.setTabs([]);
+  newWindows(f);
+  f.impl["scripting.executeScript"] = async () => {
+    throw new Error(SECRET);
+  };
+  await rejectsWith(importState(f.chrome, makeState(), opts()), "codec");
+  assert.deepEqual(f.callsTo("debugger.detach"), [[{ tabId: 71 }]]);
+  assert.deepEqual(closesOf(f), [71]);
+  assert.equal(f.tabs_.some((t) => t.id === 71), false);
+  assert.deepEqual(f.sessionRules_, [], "the cleanup removed the import's rules");
+  // C10's window rule: the import's window is the only window of the default context, so it gets an
+  // about:blank tab before its restore tab closes, and it stays open.
+  assert.deepEqual(f.callsTo("tabs.create"), [[{ windowId: 5, url: "about:blank", active: false }]]);
+  const order = f.calls.map(([p, a]) => (p === "debugger.sendCommand" ? a[1] : p));
+  assert.ok(order.indexOf("tabs.create") < order.indexOf("Target.closeTarget"), "the about:blank tab comes before the close");
+  assert.equal(f.callsTo("windows.create").length, 1, "no other window");
+});
+
+// windows.getAll as Chrome answers it: only the windows of the asked types. types: windowId -> the
+// window's type ("normal" when it has none).
+function windowTypes(f, types) {
+  f.impl["windows.getAll"] = async (filter = {}) => {
+    const out = new Map();
+    for (const t of f.tabs_) {
+      if (Number.isInteger(t.windowId) && !out.has(t.windowId)) out.set(t.windowId, { id: t.windowId, incognito: t.incognito === true, focused: false, type: types[t.windowId] ?? "normal" });
+    }
+    const want = filter.windowTypes ?? ["normal", "popup"];
+    return [...out.values()].filter((w) => want.includes(w.type));
+  };
+}
+
+test("a tab of the default context in a popup window only counts as no tab: the restore tab comes from windows.create, not focused", async () => {
+  const f = makeFakeChrome();
+  f.setTabs([{ id: 8, windowId: 2, url: "https://other.localhost/" }]);
+  windowTypes(f, { 2: "popup" });
+  newWindows(f);
+  const result = await importState(f.chrome, makeState(), opts());
+  assert.equal(result.cookies_set, 2);
+  assert.deepEqual(f.callsTo("windows.getAll"), [[{ windowTypes: ["normal"] }]]);
+  assert.deepEqual(f.callsTo("windows.create"), [[{ url: "about:blank", focused: false }]]);
+  assert.deepEqual(f.callsTo("tabs.create"), []);
+  assert.deepEqual(f.callsTo("tabs.update"), [[71, { url: R }]]);
+});
+
+test("with an incognito tab open, the restore tab goes into the window of the last tab of a normal window of the default context, never a popup window", async () => {
+  const f = makeFakeChrome();
+  f.setTabs([
+    { id: 7, windowId: 1, url: "https://other.localhost/" },
+    { id: 8, windowId: 2, url: "https://other.localhost/p" },
+    { id: 9, windowId: 3, url: "https://other.localhost/", incognito: true },
+  ]);
+  windowTypes(f, { 2: "popup" });
+  await importState(f.chrome, makeState(), opts());
+  assert.deepEqual(f.callsTo("tabs.create"), [[{ url: "about:blank", active: true, windowId: 1 }]]);
+  assert.deepEqual(f.callsTo("windows.create"), []);
+});
+
+test("with no tab of the default context, a restore tab that Chrome opens in an incognito window fails open tab and closes", async () => {
+  const f = makeFakeChrome();
+  f.setTabs([]);
+  newWindows(f, { incognito: true });
+  await rejectsWith(importState(f.chrome, makeState(), opts()), "open tab");
+  // The second window is C10's window rule: no tab of the default context stays at the close.
+  assert.deepEqual(f.callsTo("windows.create"), [[{ url: "about:blank", focused: false }], [{ url: "about:blank", focused: false }]]);
+  assert.deepEqual(f.callsTo("debugger.attach"), [[{ tabId: 71 }, "1.3"]], "the receiver's close only");
+  assert.deepEqual(closesOf(f), [71]);
+  assert.equal(f.tabs_.some((t) => t.id === 71), false);
+  assert.deepEqual(f.callsTo("tabs.update"), []);
+  assert.equal(attachments(f.chrome).isRestoreTab(71), false);
+});
+
+test("with no tab of the default context, a window that comes after the step's deadline fails open tab, and its tab closes when it comes", async () => {
+  const f = makeFakeChrome();
+  f.setTabs([]);
+  const timers = fakeTimers();
+  let resolveCreate;
+  f.impl["windows.create"] = () => new Promise((r) => (resolveCreate = r));
+  const p = importState(f.chrome, makeState(), opts(timers));
+  await settle();
+  assert.equal(f.callsTo("windows.create").length, 1);
+  assert.equal(attachments(f.chrome).restoreOpening, true);
+  timers.pending(20000)[0].fn();
+  await rejectsWith(p, "open tab");
+  assert.equal(attachments(f.chrome).restoreOpening, false);
+  assert.deepEqual(closesOf(f), []);
+  f.tabs_.push({ id: 77, windowId: 6, url: "about:blank" });
+  f.targets_.push({ id: "T77", tabId: 77, type: "page", attached: false });
+  resolveCreate({ id: 6, focused: false, incognito: false, tabs: [{ id: 77, windowId: 6, incognito: false }] });
+  await settle();
+  assert.deepEqual(closesOf(f), [77], "the late window's tab closes in the removal queue, by the receiver's close");
+  assert.equal(attachments(f.chrome).isRestoreTab(77), false, "the late tab is no restore tab of a running import");
+  assert.deepEqual(f.callsTo("tabs.create"), [[{ windowId: 6, url: "about:blank", active: false }]], "C10's window rule: its window keeps a tab");
 });
 
 test("the write storage step has 60 s; the other steps 20 s", async () => {

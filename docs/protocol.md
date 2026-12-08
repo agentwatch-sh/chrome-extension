@@ -236,7 +236,11 @@ stage 3, and on a box whose switch is off, the daemon is the party, as below.
   large res in parts (C10):
   `{"t":"part","ch":"bridge","id":"<id>","seq":<i>,"n":<count>,"b64":"<base64>"}`.
 - native host -> receiver: `{"t":"link","up":true}` after each connect to the daemon socket (the
-  receiver answers with `hello`).
+  receiver answers with `hello`). When the native port closes, the receiver connects it again after
+  1 s, and the delay doubles at each further close up to 20 s; a message from the host sets it back
+  to 1 s. The cap stays below Chrome's 30 s idle limit of a worker (a pending timer does not keep a
+  worker alive), so the timer fires while the worker lives and its `connectNative` call restarts the
+  idle time: in a Chrome with no window, no tab event would start a stopped worker again.
 - daemon -> receiver: only parts,
   `{"t":"part","ch":"<channel>","id":"<id>","seq":<i>,"n":<count>,"b64":"<base64>"}`; `ch` is
   optional (see the channels below). The daemon serializes the request as compact UTF-8 JSON, cuts
@@ -1614,11 +1618,21 @@ a repo profile's link; the daemon never sends it.
    leading dot is covered by `domain` (C2's rule for a sent cookie), also when a read of Chrome gives more: such a
    cookie stays, and the answer's `cookies_out_of_scope` counts it (measured on Chromium 156.0.8078.108: both
    reads give only the cookies of `domain` and its subdomains, so the count is 0; board ab-dkr).
-2. `tabs.create({url: "about:blank", active: true})`, and while an incognito tab is open (in step 1's
-   second read) also `windowId`: the window of the last tab of the default context in that read (else
-   Chrome can open the tab in the incognito window when that window has the focus; board
-   ab-v16.97.3). A restore tab that Chrome opens in an incognito window would write the page storage
-   into that context: it fails the step ("open tab"), and it closes. Then the import's rules (below),
+2. `tabs.create({url: "about:blank", active: true})`, and while an incognito tab is open (in step
+   1's second read) also `windowId`: the window of the last tab of the default context in that read
+   (else Chrome can open the tab in the incognito window when that window has the focus; board
+   ab-v16.97.3). Step 2 reads the normal windows (`windows.getAll({windowTypes: ["normal"]})`), and
+   only a tab of a normal window of the default context counts here, as for the bridge's
+   `tabs.create` (a tab of a popup or app window does not). When that read holds no such tab (no
+   tab, as in a Chrome started with `--no-startup-window`, or only incognito tabs), the restore tab
+   is instead the first tab of `windows.create({url: "about:blank", focused: false})`: with no
+   current window `tabs.create` fails ("No current window"; Chromium 158), and with only incognito
+   tabs its current window is the incognito window (measured on macOS 27.2.1, Chrome 158,
+   2026-12-08: a window of `windows.create` with `focused: false` from the extension's worker takes
+   no front). A restore tab that Chrome opens in an incognito window would write the page storage
+   into that context: it fails the step ("open tab"), and it closes. A tab or window that comes
+   after the step's deadline closes when it comes (in the removal queue, with C10's window rule).
+   Then the import's rules (below),
    `debugger.attach({tabId}, "1.3")`, `Network.enable`, `Network.setBypassServiceWorker({bypass:
    true})` (measured: the bypass needs the Network domain on), `Fetch.enable({patterns: [{urlPattern:
    R, requestStage: "Request"}]})` with `R = origin + "/__agentwatch_restore_" + <16 hex chars> +
@@ -1643,8 +1657,9 @@ a repo profile's link; the daemon never sends it.
    step failed (the site's page storage can be missing), not that the send failed (review-20 Q1,
    option a).
 
-**The import's rules (board ab-v16.23).** In step 2, after `tabs.create` and before
-`tabs.update(tabId, {url: R})`, the receiver adds the import's rules (C5: session rules 6 and 7,
+**The import's rules (board ab-v16.23).** In step 2, after `tabs.create` (or `windows.create`) and
+before `tabs.update(tabId, {url: R})`, the receiver adds the import's rules (C5: session rules 6 and
+7,
 `domain` for the restore tab only, main frames and frames). They allow `domain` whatever the lists
 hold, so the restore page and step 4's `location.replace` load. Step 4 starts that navigation in a
 timer after its script returns, so the rules cannot go at the end of the step: the receiver removes
@@ -2138,7 +2153,8 @@ hold it; the last bullet gives the numbers and what the relay does about it.
   each tab's scope, below. A tab that closes while its `tabs.onCreated` waits gets none; its
   `tabs.onRemoved` goes as usual, as for a popup whose event is held (the lead, PR #21 question 3).
 - The receiver never attaches the restore tab of an import. The import sets a flag before it calls
-  `tabs.create` for its restore tab, and it clears the flag when it knows that tab's id. A
+  `tabs.create` (or `windows.create`) for its restore tab, and it clears the flag when it knows that
+  tab's id. A
   `tabs.onCreated` that comes while the flag is set waits until the import knows the id. Then the
   receiver skips the restore tab (`"attached":false`) and attaches the others.
 - The receiver also skips a tab of its own origin. Tabs that the operator opens in the live view
@@ -2630,7 +2646,13 @@ blocked by its own list (C5; the per-scope design, sections 4 and 5).
     (`webNavigation.onCreatedNavigationTarget`, `tabs.onReplaced`, `tabs.onRemoved`, the ops) waits
     for the restore inside. The reason: Chrome starts a stopped worker for an event (measured: a
     new tab started it, and its native port connected 100 to 151 ms later), and that event's
-    handler would otherwise read the map before the restore ends. When `chrome.storage.session.get`
+    handler would otherwise read the map before the restore ends. One of these listeners is a
+    `chrome.runtime.onStartup` listener that does nothing: Chrome starts a stopped worker only for
+    an event that the worker has a listener for, and a Chrome started with `--no-startup-window` has
+    no tab, so no `tabs.*` event comes. With this listener Chrome starts the worker at the profile's
+    start, and the worker's start runs as above (the restore, then the native port and its hello),
+    so the relay can open the first tab with `windows.create` and `focused: false`. When
+    `chrome.storage.session.get`
     or `chrome.tabs.query` fails, or has not answered in `RESTORE_MAX_MS = 2000` ms, the receiver
     starts with an empty map and connects anyway: the tabs of the copy are then tabs of no scope (a
     limit). The removal of every session rule before the read has `RESTORE_MAX_MS` too: one that

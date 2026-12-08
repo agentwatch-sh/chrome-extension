@@ -90,7 +90,7 @@ test("requests run one at a time in arrival order", async () => {
   assert.deepEqual(port.posted.filter((m) => m.t === "res").map((m) => m.id), ["a", "b"]);
 });
 
-test("a disconnect reconnects after 1 s, 2 s, 4 s ... capped at 30 s; a message resets", () => {
+test("a disconnect reconnects after 1 s, 2 s, 4 s ... capped at 20 s; a message resets", () => {
   const { f, timers } = setup();
   const delays = [];
   for (let i = 0; i < 7; i++) {
@@ -98,11 +98,25 @@ test("a disconnect reconnects after 1 s, 2 s, 4 s ... capped at 30 s; a message 
     delays.push(timers.at(-1).ms);
     timers.at(-1).fn();
   }
-  assert.deepEqual(delays, [1000, 2000, 4000, 8000, 16000, 30000, 30000]);
+  assert.deepEqual(delays, [1000, 2000, 4000, 8000, 16000, 20000, 20000]);
   assert.equal(f.ports.length, 8);
   f.ports.at(-1).fireMessage({ t: "link", up: true });
   f.ports.at(-1).fireDisconnect();
   assert.equal(timers.at(-1).ms, 1000);
+});
+
+// Chrome stops a worker after 30 s with no event and no extension API call; a pending timer does not
+// keep it. In a Chrome with no window no tab event starts it again, so each reconnect timer must fire
+// (its connectNative call restarts the idle time) with a margin below that limit.
+const WORKER_IDLE_MS = 30000;
+test("a reconnect delay never comes near the worker's 30 s idle limit, however long the host stays down", () => {
+  const { f, timers } = setup();
+  for (let i = 0; i < 40; i++) {
+    f.ports.at(-1).fireDisconnect();
+    assert.ok(timers.at(-1).ms <= WORKER_IDLE_MS - 10000, `delay ${i + 1}: ${timers.at(-1).ms} ms`);
+    timers.at(-1).fn();
+  }
+  assert.equal(f.callsTo("runtime.connectNative").length, 41, "each timer connects again");
 });
 
 test("a never-settling handler times out at 9 s and the next request runs", async () => {

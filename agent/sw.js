@@ -18,6 +18,11 @@ const bridge = new Bridge(chrome, link);
 // The blocked notices (C4): the guard, DNR's blocks, and a popup's retry,
 // which decides the notice of its first request (guard.js, popups.js).
 receiver(chrome).notify = (msg) => link.send(msg);
+// Chrome starts a stopped worker only for an event that it has a listener
+// for. A Chrome started with --no-startup-window has no tab, so no tabs.*
+// event comes; without this listener the worker stays asleep at a profile's
+// start, and no native port connects.
+chrome.runtime.onStartup.addListener(() => {});
 // C10: the cleanup at the worker's start (a worker that started again knows no bridge tabs).
 void bridge.reset();
 // C5 and C10 at the worker's start: every session rule goes and the map comes

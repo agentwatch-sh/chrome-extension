@@ -175,8 +175,9 @@ async function runImport(chrome, state, opts) {
   const restoreUrl = state.origin + "/__agentwatch_restore_" + nonce() + "__";
 
   // The restore tab is never a bridge tab (C10): attach.js knows it from
-  // when its id is known until the import ends. From before tabs.create until
-  // then, a flag makes the eager attach of a new tab wait (known clears it).
+  // when its id is known until the import ends. From before tabs.create (or
+  // windows.create) until then, a flag makes the eager attach of a new tab
+  // wait (known clears it).
   const r = receiver(chrome);
   const att = r.att;
   const ctx = { tabId: null, tabPending: null, attached: false, ruled: false, listeners: [], known: () => {} };
@@ -239,10 +240,7 @@ async function runImport(chrome, state, opts) {
       const u = tabUrl(t);
       return u !== null && u.origin === state.origin && t.incognito !== true;
     });
-    // The window of the restore tab: with an incognito tab open, the window
-    // of the last tab of the default context (else Chrome can open the tab in
-    // the incognito window when it has the focus); else Chrome's choice.
-    let restoreWindow = null;
+    let afterClose = [];
     const tabsClosed = await step("close tabs", async () => {
       const done = await r.removals.closeOwn({ select: (tabs) => ofOrigin(tabs).map((t) => t.id) });
       // A close that has not ended in the item's wait (a page that a dialog
@@ -252,20 +250,33 @@ async function runImport(chrome, state, opts) {
       const got = await chrome.tabs.query({});
       const again = Array.isArray(got) ? got : [];
       if (ofOrigin(again).length > 0) throw new Error("close tabs");
-      if (again.some((t) => t && t.incognito === true)) {
-        const last = again.filter((t) => t && t.incognito !== true && Number.isInteger(t.windowId)).at(-1);
-        restoreWindow = last ? last.windowId : null;
-      }
+      afterClose = again;
       return done.closed.length;
     });
 
     const cookies = await step("cookies", (signal) => replaceCookies(chrome, state, signal));
 
     const tabId = await step("open tab", async (signal) => {
+      // A tab of a popup or app window does not count, as for the bridge's
+      // tabs.create (receiver.js). With an incognito tab open, tabs.create
+      // names a window (else Chrome can open the tab in the incognito window
+      // when it has the focus). With no normal window of the default context,
+      // tabs.create fails with "No current window" (a Chrome started with
+      // --no-startup-window; Chromium 158 tabs_api.cc), or its current window
+      // is the act's incognito window, so a new window comes instead
+      // (measured on macOS 27.2.1, Chrome 158, 2026-12-08: a window of
+      // windows.create with focused false from the worker takes no front).
+      const wins = await chrome.windows.getAll({ windowTypes: ["normal"] });
+      const normal = new Set((Array.isArray(wins) ? wins : []).filter((w) => w && w.incognito !== true && Number.isInteger(w.id)).map((w) => w.id));
+      const regular = afterClose.filter((t) => t && t.incognito !== true && normal.has(t.windowId));
+      const newWindow = regular.length === 0;
+      const restoreWindow = afterClose.some((t) => t && t.incognito === true) && !newWindow ? regular.at(-1).windowId : null;
       ctx.known = att.openingRestore();
       try {
         const props = restoreWindow === null ? { url: "about:blank", active: true } : { url: "about:blank", active: true, windowId: restoreWindow };
-        ctx.tabPending = chrome.tabs.create(props);
+        ctx.tabPending = newWindow
+          ? Promise.resolve(chrome.windows.create({ url: "about:blank", focused: false })).then((win) => (win && Array.isArray(win.tabs) ? win.tabs[0] : null))
+          : chrome.tabs.create(props);
         const tab = await ctx.tabPending;
         if (!tab || typeof tab.id !== "number") throw new Error("no tab");
         ctx.tabId = tab.id;
@@ -408,7 +419,7 @@ async function runImport(chrome, state, opts) {
     if (ctx.ruled) await bounded(() => r.rules.removeImport());
     throw e;
   } finally {
-    ctx.known(); // a tabs.create that passed its deadline
+    ctx.known(); // a tabs.create or windows.create that passed its deadline
     for (const [event, fn] of ctx.listeners) event.removeListener(fn);
     if (ctx.tabId !== null) att.clearRestore(ctx.tabId);
     clearTimer(importHandle);

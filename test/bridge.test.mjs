@@ -634,13 +634,16 @@ test("the cleanup at the worker's start detaches every attached tab; a disconnec
 
 // ---- the restore tab and the one module that attaches ----
 
+// A tab of the default context, so the import's restore tab comes from tabs.create (C6 step 2).
+const OTHER_TAB = { id: 5, windowId: 1, url: "about:blank" };
+
 test("the import marks its restore tab while it runs: the bridge refuses it, and every attach goes through attach.js", async () => {
   const src = (p) => readFileSync(new URL("../agent/" + p, import.meta.url), "utf8");
   for (const file of readdirSync(new URL("../agent/", import.meta.url)).filter((n) => n.endsWith(".js") && n !== "attach.js")) {
     assert.ok(!/debugger\.attach\(/.test(src(file)), `${file} calls no chrome.debugger.attach`);
   }
   const { importState } = await import("../agent/importer.js");
-  const s = await setup();
+  const s = await setup({ tabs: [OTHER_TAB] });
   s.f.impl["tabs.create"] = async (props) => ({ id: 31, ...props });
   let reached;
   const seen = new Promise((r) => (reached = r));
@@ -1040,7 +1043,7 @@ test("a popup's hold is the hold of any new tab: document requests of its top fr
 
 test("the import's restore tab: a new tab's eager attach waits while the import creates it; the restore tab is skipped, the others are held", async () => {
   const { importState } = await import("../agent/importer.js");
-  const s = await setup();
+  const s = await setup({ tabs: [OTHER_TAB] });
   await s.answer({ t: "req", id: "on", op: "bridge.attachNew", args: [true] });
   const other = { id: 32, url: "", pendingUrl: "https://a.example/other" };
   let waited = null;
@@ -1057,6 +1060,34 @@ test("the import's restore tab: a new tab's eager attach waits while the import 
     v: 1, domain: "a.example", origin: "https://a.example", url: "https://a.example/", cookies: [], storage: { local: {}, session: {}, idb: [], caches: [] },
   }, { setTimer: (fn, ms) => timers.push({ fn, ms }), clearTimer: () => {}, nonce: () => "0123456789abcdef" });
   await flush();
+  assert.deepEqual(waited, { events: 0, attaches: 0 }, "nothing is attached while the import does not know its tab");
+  const created = s.evs().filter((e) => e.ev === "tabs.onCreated");
+  assert.deepEqual(created.map((e) => [e.tab.id, e.attached, e.held]), [[31, false, false], [32, true, true]]);
+  assert.deepEqual(s.f.callsTo("debugger.attach").map(([t]) => t.tabId).sort(), [31, 32], "the restore tab is attached once: by the import");
+  assert.equal(s.att.isBridgeTab(31), false);
+});
+
+test("the import's restore tab in a Chrome with no tab (started with no window): a new tab's eager attach waits while the import's window opens; the window's tab is skipped, the others are held", async () => {
+  const { importState } = await import("../agent/importer.js");
+  const s = await setup();
+  await s.answer({ t: "req", id: "on", op: "bridge.attachNew", args: [true] });
+  const other = { id: 32, url: "", pendingUrl: "https://a.example/other" };
+  let waited = null;
+  s.f.impl["windows.create"] = async (data) => {
+    // Chrome fires tabs.onCreated of the window's tab before windows.create answers.
+    s.f.chrome.tabs.onCreated.fire({ id: 31, windowId: 6, url: "", pendingUrl: "about:blank" });
+    s.f.chrome.tabs.onCreated.fire(structuredClone(other));
+    await flush();
+    waited = { events: s.evs().filter((e) => e.ev === "tabs.onCreated").length, attaches: s.f.callsTo("debugger.attach").length };
+    return { id: 6, focused: data.focused, incognito: false, tabs: [{ id: 31, windowId: 6, incognito: false, url: data.url }] };
+  };
+  const timers = [];
+  await importState(s.f.chrome, {
+    v: 1, domain: "a.example", origin: "https://a.example", url: "https://a.example/", cookies: [], storage: { local: {}, session: {}, idb: [], caches: [] },
+  }, { setTimer: (fn, ms) => timers.push({ fn, ms }), clearTimer: () => {}, nonce: () => "0123456789abcdef" });
+  await flush();
+  assert.deepEqual(s.f.callsTo("windows.create"), [[{ url: "about:blank", focused: false }]]);
+  assert.deepEqual(s.f.callsTo("tabs.create"), []);
   assert.deepEqual(waited, { events: 0, attaches: 0 }, "nothing is attached while the import does not know its tab");
   const created = s.evs().filter((e) => e.ev === "tabs.onCreated");
   assert.deepEqual(created.map((e) => [e.tab.id, e.attached, e.held]), [[31, false, false], [32, true, true]]);
