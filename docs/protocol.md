@@ -260,9 +260,10 @@ stage 3, and on a box whose switch is off, the daemon is the party, as below.
   `act_end`; the two requests of the card payment's pay act (below): `pay_cookies_copy` and
   `pay_merchant_block`; the request of PageFetch's fetch window (below): `fetch_end`; and the request of the
   storage export (below): `export_storage`.
-- Ids are strings. The daemon waits 10 s for `ping` and `set_scopes`, 120 s for `import` and `export_storage`.
-  The act's caller waits 10 s for `act_rules`, `act_cookies` and `act_end`, and 10 s for `pay_cookies_copy` and
-  `pay_merchant_block`. The fetch's caller waits 10 s for `fetch_end`.
+- Ids are strings. The daemon waits 10 s for `ping` and `set_scopes`, 120 s for `import`; from stage 3, agent-browser's
+  service waits 120 s for `export_storage` (the storage export, below). The act's caller waits 10 s for `act_rules`,
+  `act_cookies` and `act_end`, and 10 s for `pay_cookies_copy` and `pay_merchant_block`. The fetch's caller waits 10 s
+  for `fetch_end`.
 - A message from the receiver to the daemon is at most `MAX_TO_DAEMON = 8388608` bytes (8 MiB) of
   UTF-8 JSON: one line on the daemon's socket, without its newline. The daemon drops the link at a
   longer line, and that would fail a running import. So the receiver never sends a longer message. A
@@ -720,10 +721,11 @@ a repo profile's link; the daemon never sends it.
 
 **The storage export (`export_storage`).** The design is agent-browser
 `docs/superpowers/specs/2026-12-08-mac-profiles-and-travel-design.md`, sections 6.2, 6.3 and 8: a repo's browser state
-travels from one box's agent Chrome to another box's, and back. The cookies leave through CDP (`Storage.getCookies`,
-no receiver change). The site storage of one origin leaves through this request of channel `main`, and an `import`
-(above, and C6) puts it in at the other end. Its caller is the far side of the native link (the daemon, and from
-stage 3, on a box whose switch is on, agent-browser's service: above).
+travels from one box's agent Chrome to another box's, and back. The cookies leave through CDP (`Storage.getCookies`, no
+receiver change). The site storage of one origin leaves through this request of channel `main`, and an `import` (above,
+and C6) puts it in at the other end. Its only caller is agent-browser's service, from stage 3, on a box whose switch is
+on (the far side of the native link: above); agentwatch's daemon never sends it (its old path sends only `ping`,
+`set_scopes` and `import`).
 
 - The feature. A receiver with this part has the feature `"export_storage"` in its hello's `features`. The hello line
   above and `test/vectors/hello.json` hold it. The caller sends `export_storage` only to such a receiver; a receiver
@@ -758,8 +760,9 @@ stage 3, on a box whose switch is on, agent-browser's service: above).
   request at a time (above), and the two share one queue, so an `import` or an `export_storage` that comes while
   the other still runs (for example after the link's `timeout`) waits until it ended. A request of the act, of the
   fetch window or `set_scopes` waits behind an export that runs, as behind an import.
-- The wait: the daemon waits 120 s for `export_storage` (above), as for `import`. The link answers `timeout` at
-  115 s, and the export ends before 112 s, with the import's budget (C6, step 5).
+- The wait: from stage 3, agent-browser's service waits 120 s for `export_storage` (above), as the daemon waits for
+  `import`. The link answers `timeout` at 115 s, and the export ends before 112 s, with the import's budget (C6, step
+  5).
 - The size. The answer is one res of channel `main`, so `MAX_TO_DAEMON` holds for it (above). With `max_bytes` near
   8 MiB, the answer's other fields can take the res of a storage within `max_bytes` above the line. The receiver
   then answers `{"origin":"<origin>","tooLarge":{"stage":"read","bytes":<the res's UTF-8 bytes>,"largest":null}}` in

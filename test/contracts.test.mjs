@@ -2501,14 +2501,15 @@ test("the storage export: C4's part states export_storage, its checks, its answe
     "in the first tab of a new window of the default context that is not focused. Before the read it checks that the tab shows the restore page (C6 step 3's check). The tab closes after the read, also after a failure.",
     "On a Chrome with no other tab of the default context (for example one with no other normal window), the export's window stays open, not focused, with an `about:blank` tab (C10's window rule); from stage 3, the service stops a Chrome that it started only for the export.",
     "An export and an import never run at once in one receiver: channel `main` runs one request at a time (above), and the two share one queue",
-    "The wait: the daemon waits 120 s for `export_storage` (above), as for `import`. The link answers `timeout` at 115 s, and the export ends before 112 s, with the import's budget (C6, step 5).",
+    "The wait: from stage 3, agent-browser's service waits 120 s for `export_storage` (above), as the daemon waits for `import`. The link answers `timeout` at 115 s, and the export ends before 112 s, with the import's budget (C6, step 5).",
+    "Its only caller is agent-browser's service, from stage 3, on a box whose switch is on (the far side of the native link: above); agentwatch's daemon never sends it (its old path sends only `ping`, `set_scopes` and `import`).",
     'The receiver then answers `{"origin":"<origin>","tooLarge":{"stage":"read","bytes":<the res\'s UTF-8 bytes>,"largest":null}}` in its place, so an export never answers `too large`.',
     "no log line, error or name of the receiver holds a stored value or a field of the request.",
   ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
   for (const e of ["open tab", "rules", "attach", "fetch enable", "restore page", "codec", "read storage", "detach", "close tab", "end rules"]) {
     assert.ok(part.includes("`" + e + "`"), `C4 names the error ${e}`);
   }
-  assert.ok(says(C4, "The daemon waits 10 s for `ping` and `set_scopes`, 120 s for `import` and `export_storage`."));
+  assert.ok(says(C4, "The daemon waits 10 s for `ping` and `set_scopes`, 120 s for `import`; from stage 3, agent-browser's service waits 120 s for `export_storage` (the storage export, below)."));
   assert.ok(!says(part, "can give `too large`"), "the old words of the size are gone");
   assert.ok(FEATURES.includes("export_storage") && helloV.hello.features.includes("export_storage"));
   assert.deepEqual([...FEATURES], helloV.hello.features);
