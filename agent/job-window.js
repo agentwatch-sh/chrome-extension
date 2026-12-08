@@ -29,15 +29,22 @@
 // - job_end (C4, channel main): each incognito download still in progress is
 //   cancelled first, then every job tab closes, then the keys go. A link
 //   change, the worker's start and each private window's open end a job
-//   window the same way.
+//   window the same way. On a Mac these closes have no window rule.
+// - The copy holds "job:opening" from before windows.create to the window's
+//   key: a start that finds it, or whose read of the copy failed or came
+//   late, closes every incognito tab, so no job window stays unknown.
 //
 // No log line holds a cookie, a URL, a host or a value of the page.
 import { ANOTHER_PRIVATE, BAD_REQUEST, NO_INCOGNITO, copyDefaultCookies, isPayDomain, offTheRecordHeld } from "./act.js";
 import { call } from "./attach.js";
+import { listCovers } from "./scopes.js";
 
 export const JOB_MARK = "job";
 export const JOB_KEY = "job:";
 export const JOB_TAB_KEY = "jobtab:";
+// In the copy from before a job window's windows.create to its key job:<windowId>: a worker that starts again
+// while it is there closes every incognito tab (C10, the job window).
+export const JOB_OPENING_KEY = "job:opening";
 const KEY = /^job:(0|[1-9][0-9]{0,15})$/;
 const TAB_KEY = /^jobtab:(0|[1-9][0-9]{0,15})$/;
 // The error texts of the job's requests on channel main (C4).
@@ -60,6 +67,9 @@ export class JobWindow {
   #eager = new Map();
   // The first tab of each job window (or the tab that replaced it): no client closes it.
   #firsts = new Set();
+  // A job window that no key names may be open: the copy holds job:opening,
+  // or the start's read of the copy failed or came late.
+  #unknown = false;
 
   constructor(receiver) {
     this.#r = receiver;
@@ -76,7 +86,13 @@ export class JobWindow {
 
   // A job window or a job tab is (or may be) there.
   get open() {
-    return this.#windows.size > 0 || this.#tabs.size > 0 || this.#r.map.jobs().length > 0;
+    return this.#unknown || this.#windows.size > 0 || this.#tabs.size > 0 || this.#r.map.jobs().length > 0;
+  }
+
+  // The start's read of the copy failed or came late (tabmap.js): a job
+  // window of a worker before this one may be open, with no key read.
+  copyLost() {
+    this.#unknown = true;
   }
 
   // A job popup or a replaced job tab: its key jobtab:<id> goes into the copy,
@@ -164,6 +180,9 @@ export class JobWindow {
       // Nor may Chrome still hold that context with no tab (review-46 N1, review-46b B1).
       if (await offTheRecordHeld(this.#chrome)) throw new Error(ANOTHER_PRIVATE);
       if (op.stale()) throw new Error("detached");
+      // A worker that stops during the open leaves this key: its start then
+      // closes every incognito tab, so no job window stays unknown.
+      await call(() => this.#chrome.storage.session.set({ [JOB_OPENING_KEY]: true }));
       let opened;
       this.#opening = new Promise((resolve) => {
         opened = () => {
@@ -175,6 +194,7 @@ export class JobWindow {
         return await this.#open(scope, data, op, noList, opened);
       } finally {
         opened();
+        await call(() => this.#chrome.storage.session.remove(JOB_OPENING_KEY)).catch(() => {});
       }
     });
   }
@@ -235,6 +255,8 @@ export class JobWindow {
       const { tab, domain } = req;
       if (!Number.isInteger(tab) || tab < 0 || !isPayDomain(domain)) throw new Error(BAD_REQUEST);
       if (!this.#r.map.isJob(tab)) throw new Error(NOT_JOB_TAB);
+      // Only a site of the job tab's own list: the kind's sites.
+      if (!listCovers(this.#r.tabList(tab, this.#r.map.current), domain.replace(/^\./, ""))) throw new Error(BAD_REQUEST);
       return { count: await copyDefaultCookies(this.#chrome, tab, domain) };
     });
   }
@@ -268,9 +290,11 @@ export class JobWindow {
     // jobtab:<id>, and an incognito tab whose opener is one of them (a popup
     // whose navigation target has not come yet).
     const known = (id) => r.map.wasJob(id) || tabs.has(id);
-    // The start's sweep takes every incognito tab but an act tab or a fetch
-    // tab of this worker and a popup of one (review-46 N3).
-    const sweepAll = this.#sweepAll;
+    // The start's sweep, and each end while a job window that no key names
+    // may be open, takes every incognito tab but an act tab or a fetch tab of
+    // this worker and a popup of one (review-46 N3).
+    const unknown = this.#unknown;
+    const sweepAll = this.#sweepAll || unknown;
     const other = (id) => Number.isInteger(id) && (r.map.wasAct(id) || r.map.wasFetch(id));
     const ofOther = (t) => other(t.id) || other(t.openerTabId);
     const ofJob = (t) => t && Number.isInteger(t.id) && (r.map.isJob(t.id) || (t.incognito === true && ((sweepAll && !ofOther(t)) ||
@@ -278,7 +302,9 @@ export class JobWindow {
     let closed = 0;
     if (sweepAll || windows.size > 0 || tabs.size > 0 || r.map.jobs().length > 0) {
       await this.#cancelDownloads();
-      const item = await r.removals.closeOwn({ select: (all) => all.filter(ofJob).map((t) => t.id) });
+      // On a Mac Chrome keeps running with no window: the job's closes open none (C10, the window rule).
+      const windowRule = !(await r.isMac());
+      const item = await r.removals.closeOwn({ select: (all) => all.filter(ofJob).map((t) => t.id), windowRule });
       closed = item.closed.length;
       if (item.error) throw new Error(JOB_NOT_CLOSED);
       let again;
@@ -290,6 +316,10 @@ export class JobWindow {
       if ((Array.isArray(again) ? again : []).some(ofJob)) throw new Error(JOB_NOT_CLOSED);
     }
     this.#sweepAll = false;
+    if (unknown) {
+      this.#unknown = false;
+      await call(() => this.#chrome.storage.session.remove(JOB_OPENING_KEY)).catch(() => {});
+    }
     if (windows.size > 0 || tabs.size > 0) {
       for (const id of windows) this.#windows.delete(id);
       for (const id of tabs) this.#tabs.delete(id);
@@ -340,6 +370,7 @@ export class JobWindow {
   // windows and job tabs of a worker before this one. The start's end
   // (receiver.js startup) closes them.
   restored(data) {
+    if (Object.hasOwn(data ?? {}, JOB_OPENING_KEY)) this.#unknown = true;
     for (const k of Object.keys(data ?? {})) {
       const w = KEY.exec(k);
       if (w) this.#windows.add(Number(w[1]));

@@ -212,14 +212,17 @@ test("the fail-closed paths of windows.create: a failed rule update, a failed ke
   assert.ok(!s.f.tabs_.some((t) => t.id === JOB_TAB), "the window closed");
   assert.equal(s.r.map.has(JOB_TAB), false);
   assert.deepEqual(jobKeys(s.f), []);
-  // The key's write fails: its error, and the window closes.
+  // The window key's write fails: its error, and the window closes.
   const k = await setup();
-  k.f.impl["storage.session.set"] = async () => {
-    throw new Error("quota (test)");
+  k.f.impl["storage.session.set"] = async (items) => {
+    if (Object.hasOwn(items, "job:70")) throw new Error("quota (test)");
+    Object.assign(k.f.storage_.session, structuredClone(items));
   };
   assert.equal((await k.ask(V.jobWindow.req)).error, "quota (test)");
-  assert.ok(!k.f.tabs_.some((t) => t.id === JOB_TAB));
+  assert.equal(k.f.callsTo("windows.create").length, 1, "the window opened");
+  assert.ok(!k.f.tabs_.some((t) => t.id === JOB_TAB), "and closed");
   assert.equal(k.r.map.isJob(JOB_TAB), false);
+  assert.deepEqual(jobKeys(k.f), [], "no job key stays (job:opening went too)");
   // A sweep during the op: the scope has no list at the entry write.
   const w = await setup();
   let release;
@@ -386,6 +389,28 @@ test("the guard acts on a job tab as on an agent tab: a host off its list gets a
   assert.ok(!s.f.sessionRules_.some((r) => r.id >= 100 && (r.condition.tabIds ?? []).includes(JOB_TAB)), "no scope rule names it now (fail closed)");
 });
 
+test("on a Mac a job's closes have no window rule: with the job window as Chrome's only window, job_end and a job popup's close open no window; on Linux the rule stays", async () => {
+  const mac = (f) => {
+    f.impl["runtime.getPlatformInfo"] = async () => ({ os: "mac", arch: "arm64" });
+  };
+  const s = await setup({ tabs: [], beforeStart: mac });
+  await s.openJob();
+  await s.popup(72, JOB_TAB);
+  assert.equal((await s.ask({ id: "rm72", op: "tabs.remove", args: [72] })).ok, true);
+  assert.ok(!s.f.tabs_.some((t) => t.id === 72));
+  assert.deepEqual(await s.main(V.endReq), V.endRes);
+  assert.deepEqual(s.f.tabs_, [], "Chrome keeps running with no window");
+  assert.deepEqual(s.f.callsTo("windows.create"), [V.jobWindow.chrome[1]], "no window but the job's");
+  assert.equal(s.f.callsTo("tabs.create").length, 0);
+  // Linux: the window rule opens a window of the default context first, at the popup's close and at job_end.
+  const l = await setup({ tabs: [] });
+  await l.openJob();
+  await l.popup(72, JOB_TAB);
+  assert.equal((await l.ask({ id: "rm72", op: "tabs.remove", args: [72] })).ok, true);
+  assert.deepEqual(await l.main(V.endReq), V.endRes);
+  assert.deepEqual(l.f.callsTo("windows.create").slice(1), [[{ url: "about:blank", focused: false }], [{ url: "about:blank", focused: false }]]);
+});
+
 // ---- job_cookies and job_end (C4) ----
 
 test("job_cookies: the default store's cookies of the site and its subdomains go into the job tab's store; the answer is a count, never a value", async () => {
@@ -404,9 +429,11 @@ test("job_cookies: each badCookies vector gets its error; a job tab in the defau
   await s.openJob();
   s.f.cookies_ = structuredClone(V.cookies);
   for (const v of V.badCookies) assert.deepEqual(await s.main(v.req), { t: "res", id: v.req.id, ok: false, error: v.error }, v.note);
+  assert.ok(!s.f.callsTo("cookies.getAll").some(([f]) => f.domain), "no read of the default store for a refused request");
+  assert.deepEqual((await s.main({ ...V.cookiesReq, id: "jc-sub", domain: "www.linkedin.com" })).data, { count: 3 }, "a subdomain of the list's site is covered");
   s.f.cookieStores_ = [{ id: "0", tabIds: [7, JOB_TAB] }];
   assert.deepEqual(await s.main({ ...V.cookiesReq, id: "jc6" }), { t: "res", id: "jc6", ok: false, error: "no cookie store" });
-  assert.equal(s.f.callsTo("cookies.set").length, 0);
+  assert.equal(s.f.callsTo("cookies.set").length, 3, "only the three cookies of the subdomain");
   s.f.cookieStores_ = [{ id: "0", tabIds: [7] }, { id: "1", tabIds: [JOB_TAB] }];
   s.f.impl["cookies.set"] = async () => {
     throw new Error("set failed (test)");
@@ -452,6 +479,23 @@ test("job_end: each download of the job still in progress is cancelled, then eve
   assert.deepEqual(await s.main({ ...V.endReq, id: "end2" }), { ...V.endRes, id: "end2" });
 });
 
+test("job_end answers job not closed when the guard's read of the downloads fails: no tab closes, and the key stays", async () => {
+  const s = await setup();
+  await s.openJob();
+  s.f.impl["downloads.search"] = async () => {
+    throw new Error("search failed (test)");
+  };
+  assert.deepEqual(await s.main(V.endReq), { t: "res", id: V.endReq.id, ok: false, error: "job not closed" });
+  assert.deepEqual(closeTargets(s.f), []);
+  assert.equal(s.f.callsTo("downloads.cancel").length, 0);
+  assert.ok(s.f.tabs_.some((t) => t.id === JOB_TAB));
+  assert.deepEqual(s.f.storage_.session, V.jobWindow.copy);
+  // The next job window's open, which ends the left one first, answers another private window is open.
+  assert.equal((await s.ask({ ...V.jobWindow.req, id: "next" })).error, "another private window is open");
+  delete s.f.impl["downloads.search"];
+  assert.deepEqual(await s.main({ ...V.endReq, id: "again" }), { ...V.endRes, id: "again" });
+});
+
 test("job_end answers job not closed while a job tab stays open, and when a download's cancel fails (then no tab closes)", async () => {
   const s = await setup();
   await s.openJob();
@@ -477,17 +521,78 @@ test("job_end answers job not closed while a job tab stays open, and when a down
   assert.equal(s.r.map.isJob(JOB_TAB), true);
 });
 
-test("a link change ends the job window; with none open, it makes no chrome call for the job", async () => {
+test("a link change ends the job window, with the download guard first; with none open, it makes no chrome call for the job", async () => {
   const s = await setup();
   await s.openJob();
+  const order = [];
+  s.f.impl["downloads.search"] = async () => {
+    order.push("guard");
+    return [{ id: 9, incognito: true, state: "in_progress" }];
+  };
+  s.f.impl["downloads.cancel"] = async (id) => {
+    order.push("cancel " + id);
+  };
+  s.f.chrome.tabs.onRemoved.addListener((id) => order.push("closed " + id));
   s.port().fireMessage({ t: "link", up: true });
   await flush(24);
   assert.ok(!s.f.tabs_.some((t) => t.id === JOB_TAB), "the job tab closed");
+  assert.deepEqual(order, ["guard", "cancel 9", "closed " + JOB_TAB]);
   assert.deepEqual(s.f.storage_.session, {});
   const mark = s.f.calls.length;
   s.port().fireMessage({ t: "link", up: true });
   await flush(24);
   assert.ok(!callsSince(s.f, mark).some(([p]) => p === "downloads.search" || p === "tabs.query"), "no chrome call for the job");
+});
+
+test("no job window stays unknown at a worker's start: a read of the copy that fails, and the key job:opening of an open that the worker did not finish, close every incognito tab, with the download guard", async () => {
+  const left = { id: JOB_TAB, windowId: WIN.id, incognito: true, url: "https://www.linkedin.com/feed/x" };
+  // The read of the copy fails.
+  const s = await setup({
+    tabs: [REGULAR, left],
+    beforeStart: (f) => {
+      f.impl["storage.session.get"] = async () => {
+        throw new Error("read failed (test)");
+      };
+    },
+  });
+  await flush(24);
+  assert.ok(s.f.callsTo("downloads.search").some(([q]) => q.state === "in_progress"), "the download guard");
+  assert.deepEqual(s.f.tabs_.map((t) => t.id), [7], "the job window that the copy may name closed");
+  assert.equal(s.r.job.open, false);
+  // The worker stopped during a job window's open: its key job:<windowId> never came, job:opening did.
+  const t = await setup({ tabs: [REGULAR, left], copy: { "job:opening": true, "tab:7": "my-repo" } });
+  await flush(24);
+  assert.deepEqual(t.f.tabs_.map((x) => x.id), [7]);
+  assert.deepEqual(t.f.storage_.session, { "tab:7": "my-repo" }, "job:opening went");
+  // A late read of the copy that names job:opening (after the start's check): the next link change closes every
+  // incognito tab.
+  const late = await setup({ tabs: [REGULAR] });
+  late.f.tabs_.push({ ...left });
+  late.f.targets_.push({ id: "T" + JOB_TAB, tabId: JOB_TAB, type: "page", attached: false });
+  late.r.job.restored({ "job:opening": true });
+  late.port().fireMessage({ t: "link", up: true });
+  await flush(24);
+  assert.deepEqual(late.f.tabs_.map((x) => x.id), [7], "the link change closed the window that no key named");
+  assert.equal(late.r.job.open, false);
+  // The open writes job:opening before windows.create and removes it after the window's key.
+  const u = await setup();
+  const seen = [];
+  u.f.chrome.storage.onChanged.addListener((changes) => seen.push(...Object.keys(changes).map((k) => k + (changes[k].newValue === undefined ? " -" : " +"))));
+  const plain = u.f.impl["windows.create"];
+  u.f.impl["windows.create"] = async (data) => {
+    seen.push("windows.create");
+    return plain(data);
+  };
+  await u.openJob();
+  assert.deepEqual(seen, ["job:opening +", "windows.create", "job:70 +", "job:opening -"]);
+  assert.deepEqual(u.f.storage_.session, V.jobWindow.copy);
+  // A write of job:opening that fails opens no window.
+  const w = await setup();
+  w.f.impl["storage.session.set"] = async () => {
+    throw new Error("quota (test)");
+  };
+  assert.equal((await w.ask(V.jobWindow.req)).error, "quota (test)");
+  assert.equal(w.f.callsTo("windows.create").length, 0, "no window opens");
 });
 
 test("the worker's start closes every incognito tab when the copy names a job window or a job tab (also a tab whose key never came), and the job keys go", async () => {
@@ -608,7 +713,8 @@ test("downloads.erase: one item of the default context that is not in progress, 
     assert.deepEqual(await s.ask(v.req), { t: "res", ch: "bridge", id: v.req.id, ok: false, error: v.error }, v.note);
   }
   assert.equal(s.f.callsTo("downloads.erase").length, 1, "no other erase goes to Chrome");
-  assert.deepEqual((await s.ask({ id: "none", op: "downloads.erase", args: [77] })).data, [], "an unknown id: Chrome erases none");
+  assert.deepEqual((await s.ask({ id: "none", op: "downloads.erase", args: [77] })).data, [], "an unknown id: nothing to erase");
+  assert.equal(s.f.callsTo("downloads.erase").length, 1, "and no erase goes to Chrome for it");
   // Also while a job tab is open: a job's item is never erased.
   await s.openJob();
   assert.equal((await s.ask({ id: "during", op: "downloads.erase", args: [9] })).error, "not an agent download");

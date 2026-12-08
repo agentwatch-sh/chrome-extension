@@ -67,6 +67,8 @@ export class TabMap {
   // The copy as the start's read gave it (in time or late): the receiver keeps
   // other keys in chrome.storage.session too (workers.js).
   onCopy = () => {};
+  // The start's read of the copy or of the tabs failed or came late (job-window.js).
+  onCopyLost = () => {};
 
   constructor(chrome, clock) {
     this.#chrome = chrome;
@@ -115,6 +117,7 @@ export class TabMap {
     querying.catch(() => {});
     const got = await this.#within(Promise.all([reading, querying]), RESTORE_MAX_MS);
     if (!got.ok) {
+      this.onCopyLost();
       // A late answer of the copy: remove each of its keys that no entry holds.
       reading.then((data) => this.#removeKeys(Object.keys(data ?? {}).filter((k) => KEY.test(k) && !this.#entries.has(Number(KEY.exec(k)[1])))), () => {});
       return;

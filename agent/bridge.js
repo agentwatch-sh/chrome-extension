@@ -261,11 +261,12 @@ export const OPS = Object.freeze({
     });
   }, { nullResult: true }),
   // The one-time erase of a download item of the default context (C10, the job window): never an incognito item,
-  // and never one in progress (Chrome's erase would cancel it). Answers Chrome's erased ids.
+  // and never one in progress (Chrome's erase would cancel it). Answers Chrome's erased ids, [] for an id of no item.
   "downloads.erase": op(["id"], 1, (c, [id]) => call(() => c.chrome.downloads.search({ id })).then((items) => {
-    const list = Array.isArray(items) ? items : [];
-    if (list.some((d) => d && d.incognito === true)) throw new Error(NOT_AGENT_DOWNLOAD);
-    if (list.some((d) => d && d.state === "in_progress")) throw new Error(DOWNLOAD_IN_PROGRESS);
+    const item = (Array.isArray(items) ? items : []).find((d) => d && d.id === id);
+    if (!item) return [];
+    if (item.incognito === true) throw new Error(NOT_AGENT_DOWNLOAD);
+    if (item.state === "in_progress") throw new Error(DOWNLOAD_IN_PROGRESS);
     return call(() => c.chrome.downloads.erase({ id })).then((ids) => (Array.isArray(ids) ? ids.filter(Number.isInteger) : []));
   })),
   "contentSettings.set": op(["contentType", "contentDetails"], 2,

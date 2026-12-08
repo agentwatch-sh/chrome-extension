@@ -2102,7 +2102,7 @@ test("C10 states the act window: the mark and the pair rule, the steps of window
   for (const s of [
     "The receiver's manifest has `\"incognito\": \"spanning\"`, Chrome's default for an extension, written out",
     "asks Chrome whether it allows the receiver in incognito (`chrome.extension.isAllowedIncognitoAccess`, its first chrome call): else `not allowed in incognito`, and no window opens",
-    "ends a left job window, as `job_end` does (C4; the job window, below): when a tab of it stays open, `another private window is open`. Then it ends a left act, as `act_end` does (C4)",
+    "ends a left job window, as `job_end` does (C4; the job window, below): when a tab of it stays open, or its download guard's read or cancel fails, `another private window is open`. Then it ends a left act, as `act_end` does (C4)",
     "When a tab of it stays open: `another private window is open`; when its rules do not go: `rules not removed` (review-ce44 N6);",
     "while any incognito tab is open (for example one that the operator opened in the live view; all incognito windows of a profile share one context), `another private window is open`, and no window opens",
     "keeps the window as an act window, with the key `act:<windowId>` in the copy",
@@ -2388,7 +2388,11 @@ test("C4 states the triggered jobs' job window: the feature job, job_cookies wit
     "While a tab of the job is open, the answer is `job not closed`.",
     "With no job window, the answer is `{\"closed\":0}`, and no download is cancelled.",
     "So the job's caller ends the capture, cancels each unfinished download of the job's tabs and ends its handling of each download of the job's tabs first, and only then sends `job_end`",
-    "A job window that a failed `job_end` left ends at the next act window's, fetch window's or job window's open (C10, the job window).",
+    "A job window that a failed `job_end` left ends at the next act window's, fetch window's or job window's open (C10, the job window); while a tab of it stays open, or its download guard's read or cancel fails, that open answers `another private window is open`.",
+    "Then a domain that the job tab's list (its scope's list: the kind's sites; C5) does not cover gets `bad request` too, with no read of a store",
+    "on a Mac with no window rule, C10, the job window",
+    "The operator's sign-in send (`import`, C6) stays outside the one chain of private windows (C10, the fetch window: one private window at a time), also on the service's path from stage 3: the receiver opens no private window for it, it writes the default context only, its step 1 leaves every incognito tab open (a job tab too), and its step 2 never puts the restore tab into an incognito window.",
+    "`job_cookies` and `job_end` wait behind an import that runs (at most 115 s), as the act's requests do.",
     "A link change and the worker's start end the job window too (C10, the job window).",
     "The shared vector: `test/vectors/job.json`",
   ]) assert.ok(says(part, s), `C4 says: ${s}`);
@@ -2436,11 +2440,22 @@ test("C10 states the job window: the mark and the pair rule, the steps of window
     "A job popup, also one in the job window, closes by `tabs.remove` or by a client's `Page.close` on its own session, as an agent tab does: the job closes a popup whose `Fetch` or auto-attach failed (agent-browser C13).",
     "While a job tab is open and no act tab and no fetch tab is, `downloads.search` gives the incognito items too, and `downloads.cancel` takes them",
     "an incognito item gets `not an agent download`, and an item in progress gets `download in progress` (Chrome's erase would cancel it).",
-    "Else it calls `chrome.downloads.erase({\"id\":<downloadId>})` and answers Chrome's list of the erased ids, which is empty for an id of no item.",
-    "At the worker's start, when the copy names a job window or a job tab, the receiver closes every incognito tab that is open, in one item of the removal queue, as the act's start's sweep does.",
+    "Else it calls `chrome.downloads.erase({\"id\":<downloadId>})` and answers Chrome's list of the erased ids. An id of no item answers `[]`, with no call of Chrome's erase.",
+    "When a tab of it stays open, or the download guard's read or cancel fails: `another private window is open`.",
+    "5. writes the key `job:opening` into the copy (a write that fails answers its error, and no window opens), then calls `chrome.windows.create(createData)`.",
+    "The key `job:opening` leaves the copy when the op ends.",
+    "The receiver also ends the job window itself, the same way and with the same download guard, at each disconnect and each new daemon connection (\"What stops a handler\", above), as it ends the act",
+    "At the worker's start, when the copy names a job window, a job tab or `job:opening` (a worker that stopped during a job window's open), or when the start's read of the copy (or of the tabs) fails or comes after `RESTORE_MAX_MS`, the receiver closes every incognito tab that is open, with the download guard first",
+    "A later read of the copy that names `job:opening` makes the next end close every incognito tab too.",
+    "So no job window stays that the receiver does not know.",
+    "No window rule on a Mac. On a Mac (`chrome.runtime.getPlatformInfo` gives `os` `mac`, read once; a read that fails counts as no Mac), each item of the removal queue whose tabs are a job's (`job_end` and each other end of the job window, and the close of a job popup by `tabs.remove` or by a client's `Page.close`) has no window rule (removals and the last window, below)",
+    "On Linux the rule stays: Chrome ends with its last window",
+    "The design's Mac measurement (its build step 3) records this case too: at the job window's close no window comes, and Chrome keeps running with none.",
+    "A private window that the operator opens while a job window is open shares the job's private context: it has the sign-in cookies that `job_cookies` copied, and the job's own session can read its cookies and storage.",
+    "Its downloads are the job's for the receiver: `downloads.search` gives them to the relay, `downloads.cancel` takes them, and the download guard cancels each of them that is in progress at the job's end.",
+    "A download that starts after the guard's read and before the last tab's close is not cancelled: Chrome can then ask whether to cancel it, and on a Mac that dialog comes on the operator's screen while the window stays (the design, section 3).",
     "(every incognito tab but an act tab or a fetch tab of this worker and a popup of one: review-46 N3)",
-    "While no job window or job tab is there, a link change makes no chrome call for the job.",
-    "`job_end`'s window rule first opens an `about:blank` window of the default context with `focused` `false` (removals and the last window, below)",
+    "While no job window, job tab or such state is there, a link change makes no chrome call for the job.",
     "The vector: `test/vectors/job.json`, with C4's `job_cookies` and `job_end`, the downloads ops on a job's items and `downloads.erase`.",
   ]) assert.ok(says(part, s), `C10 says: ${s}`);
   for (const s of [
@@ -2457,7 +2472,13 @@ test("C10 states the job window: the mark and the pair rule, the steps of window
   assert.deepEqual(ops.get("downloads.erase").slice(0, 3), ["`[downloadId]`", "`[downloadId]`", "`WAIT_DEFAULT_MS`"]);
   assert.ok(says(ops.get("tabs.remove")[3], "A job popup closes as an agent tab does (the job window, below)."), "tabs.remove row");
   assert.ok(says(ops.get("debugger.sendCommand")[3], "A job popup closes as an agent tab does (the job window, below)."), "debugger.sendCommand row");
-  assert.ok(says(ops.get("downloads.erase")[3], "An incognito download gets `not an agent download`, and one in progress `download in progress` (the job window, below)."), "downloads.erase row");
+  assert.ok(says(ops.get("downloads.erase")[3], "An id of no item answers `[]`, with no call of Chrome's erase. An incognito download gets `not an agent download`, and one in progress `download in progress` (the job window, below)."), "downloads.erase row");
+  for (const s of [
+    "On a Mac an item whose tabs are a job's has no window rule (the job window, above): Chrome keeps running with no window there.",
+    "agent-browser's relay sends no such `tabs.create` then, because before a `tabs.create` that names no window it reads `tabs.query` and, when no tab of the answer is outside incognito, sends `windows.create` with `focused` `false` instead (agent-browser C11, the quiet start).",
+    "names a job window, a job tab or `job:opening`, or its read fails or comes late, it closes every incognito tab (the job window, below: the start's sweep).",
+    "ends a left job window, as `job_end` does (C4; the job window, below): when a tab of it stays open, or its download guard's read or cancel fails, `another private window is open`. Then it ends a left fetch window",
+  ]) assert.ok(says(C10, s), `C10 says: ${s}`);
   // The vector's window requests fit C10's kinds and the pair rule; the bad ones break exactly that.
   for (const req of [jobV.jobWindow.req, jobV.macWindow.req]) {
     assert.deepEqual([req.op, req.args.length, req.args[0].incognito, req.args[0].focused, req.args[2]], ["windows.create", 3, true, false, "job"]);

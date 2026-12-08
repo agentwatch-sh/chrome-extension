@@ -496,6 +496,17 @@
    "error": "bad request"
   },
   {
+   "note": "A site that the job tab's list does not cover (the job's scope lists linkedin.com).",
+   "req": {
+    "t": "req",
+    "id": "jc6b",
+    "op": "job_cookies",
+    "tab": 71,
+    "domain": "other.example"
+   },
+   "error": "bad request"
+  },
+  {
    "note": "No tab.",
    "req": {
     "t": "req",

@@ -62,6 +62,8 @@ export class Receiver {
   #joining = new Set();
   // The one chain of the act's, the fetch's and the job's work (act.js, fetch-window.js, job-window.js).
   #private = Promise.resolve();
+  // A promise of the platform's read (isMac), once.
+  #mac = null;
 
   constructor(chrome) {
     this.chrome = chrome;
@@ -76,7 +78,9 @@ export class Receiver {
       (tabId) => this.map.isOrphan(tabId) || (this.map.has(tabId) && this.listName(this.map.scopeOf(tabId)) === null));
     // The merge guard's floor (C5): a tab that leaves the bridge leaves its guard first.
     this.att.onUnguard = (tabIds) => this.rules.unguard(tabIds);
-    this.removals = new Removals(chrome, { att: this.att, map: this.map, clock, closable: (tabId) => this.job.closable(tabId) });
+    this.removals = new Removals(chrome, {
+      att: this.att, map: this.map, clock, closable: (tabId) => this.job.closable(tabId), bareJob: () => this.isMac(),
+    });
     // A reset's detach of a tab waits for the receiver's close commands that run on it (C10).
     this.att.closeCommands = (tabId) => this.removals.openCommands(tabId);
     this.popups = new Popups(this);
@@ -94,6 +98,8 @@ export class Receiver {
       this.fetchWindow.restored(data);
       this.job.restored(data);
     };
+    // A start whose read of the copy failed or came late can leave a job window that no key names (C10, the job window).
+    this.map.onCopyLost = () => this.job.copyLost();
     this.att.holds.onKept = (tabId) => this.popups.paused(tabId);
     this.att.onEagerOn = (tabId) => Promise.all([this.popups.lookUp(tabId), this.job.eagerOn(tabId)]);
     this.#listen();
@@ -133,6 +139,13 @@ export class Receiver {
       if (this.fetchWindow.open) void this.fetchWindow.endAtStart().catch(() => {});
       if (this.job.open) void this.job.endAtStart().catch(() => {});
     });
+  }
+
+  // On a Mac Chrome keeps running with no window, so a job's closes need no
+  // window rule (C10). A read that fails counts as no Mac: the rule stays.
+  isMac() {
+    if (this.#mac === null) this.#mac = call(() => this.chrome.runtime.getPlatformInfo()).then((i) => !!i && i.os === "mac", () => false);
+    return this.#mac;
   }
 
   // The act's, the fetch's and the job's work run one at a time, in one
