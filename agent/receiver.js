@@ -20,12 +20,15 @@
 // no scope, except an act tab, which has its caller's scope for the list
 // rules (C10, the act window). The fetch window of PageFetch
 // (fetch-window.js): a fetch tab has no scope and no mark (C10, the fetch
-// window). The act's work and the fetch's work run in one chain (serial).
+// window). The job window of the triggered jobs (job-window.js): a job tab is
+// an agent tab of its job's scope (C10, the job window). The act's, the
+// fetch's and the job's work run in one chain (serial).
 import { Act, NOT_AGENT_WINDOW } from "./act.js";
 import { attachments, call } from "./attach.js";
 import { publicRulesName, SessionRules } from "./dnr.js";
 import { FetchWindow } from "./fetch-window.js";
 import { Guard } from "./guard.js";
+import { JobWindow } from "./job-window.js";
 import { Popups } from "./popups.js";
 import { Removals } from "./removals.js";
 import { ANY, PUBLIC } from "./scopes.js";
@@ -57,7 +60,7 @@ export class Receiver {
   staleKeys = new Set();
   // Act tabs whose join of the act's rules runs: no scope rule names them yet (act.js).
   #joining = new Set();
-  // The one chain of the act's work and the fetch's work (act.js, fetch-window.js).
+  // The one chain of the act's, the fetch's and the job's work (act.js, fetch-window.js, job-window.js).
   #private = Promise.resolve();
 
   constructor(chrome) {
@@ -73,7 +76,7 @@ export class Receiver {
       (tabId) => this.map.isOrphan(tabId) || (this.map.has(tabId) && this.listName(this.map.scopeOf(tabId)) === null));
     // The merge guard's floor (C5): a tab that leaves the bridge leaves its guard first.
     this.att.onUnguard = (tabIds) => this.rules.unguard(tabIds);
-    this.removals = new Removals(chrome, { att: this.att, map: this.map, clock });
+    this.removals = new Removals(chrome, { att: this.att, map: this.map, clock, closable: (tabId) => this.job.closable(tabId) });
     // A reset's detach of a tab waits for the receiver's close commands that run on it (C10).
     this.att.closeCommands = (tabId) => this.removals.openCommands(tabId);
     this.popups = new Popups(this);
@@ -81,16 +84,18 @@ export class Receiver {
     this.workers = new Workers(this);
     this.act = new Act(this);
     this.fetchWindow = new FetchWindow(this);
+    this.job = new JobWindow(this);
     // The start's one read of the copy gives the record of workers.js back
-    // too, and the act windows and fetch windows of a worker before this one
-    // (they close).
+    // too, and the act windows, fetch windows and job windows of a worker
+    // before this one (they close).
     this.map.onCopy = (data) => {
       this.workers.restored(data);
       this.act.restored(data);
       this.fetchWindow.restored(data);
+      this.job.restored(data);
     };
     this.att.holds.onKept = (tabId) => this.popups.paused(tabId);
-    this.att.onEagerOn = (tabId) => this.popups.lookUp(tabId);
+    this.att.onEagerOn = (tabId) => Promise.all([this.popups.lookUp(tabId), this.job.eagerOn(tabId)]);
     this.#listen();
   }
 
@@ -121,17 +126,19 @@ export class Receiver {
     // this one until the act's end has closed the act windows and act tabs
     // of the copy; that end then removes them (C10, the act window). The
     // fetch window's rules (ids 78 to 88) stay the same way until the
-    // fetch's end (C10, the fetch window).
+    // fetch's end (C10, the fetch window). A job window has no rules of its
+    // own: the copy's job windows and job tabs close (C10, the job window).
     return this.map.restore(() => this.rules.start()).then(() => {
       if (this.act.open) void this.act.endAtStart().catch(() => {});
       if (this.fetchWindow.open) void this.fetchWindow.endAtStart().catch(() => {});
+      if (this.job.open) void this.job.endAtStart().catch(() => {});
     });
   }
 
-  // The act's work and the fetch's work run one at a time, in one chain: a
-  // window's open, the act's rules and cookies, and each end. So an act
-  // window and a fetch window never both open: the second one's check of
-  // the incognito tabs comes after the first one's window.
+  // The act's, the fetch's and the job's work run one at a time, in one
+  // chain: a window's open, the act's rules and cookies, the job's cookies,
+  // and each end. So no two private windows ever open: the second one's
+  // check of the incognito tabs comes after the first one's window.
   serial(fn) {
     const run = this.#private.then(fn);
     this.#private = run.then(() => {}, () => {});
@@ -207,8 +214,8 @@ export class Receiver {
   // key and no bridge.tabScope. A tab of a marked tab is marked: no key, no
   // bridge.tabScope, and the rules of the marks follow (got.ruled); a bridge
   // tab that gets the mark is detached (a marked tab is never a bridge tab).
-  // A tab that closed gets nothing (no stale entry). Gives what map.adopt()
-  // gives.
+  // A tab of an act tab, a fetch tab or a job tab is one too (below). A tab
+  // that closed gets nothing (no stale entry). Gives what map.adopt() gives.
   adoptTab(tabId, from) {
     if (this.map.isGone(tabId)) return null;
     const got = this.map.adopt(tabId, from);
@@ -246,6 +253,14 @@ export class Receiver {
         throw e;
       });
       got.ruled.catch(() => {});
+    } else if (got && got.job) {
+      // A tab of a job tab is a job tab: its scope and bridge.tabScope, as an
+      // agent tab's popup, but a key jobtab:<id> (no key tab:<id>), so a
+      // worker that starts again closes it.
+      this.emit("bridge.tabScope", { tabId, scope: got.scope });
+      this.job.keepTab(tabId);
+      got.ruled = this.rules.replaceLists([this.listName(got.scope)]);
+      got.ruled.catch(() => {});
     } else if (got && got.mark) {
       got.ruled = this.rules.replaceLists([this.markList()]);
       got.ruled.catch(() => {});
@@ -277,6 +292,11 @@ export class Receiver {
   // fetch-window.js. The scope needs no list.
   createFetch(data, op) {
     return this.fetchWindow.create(data, op);
+  }
+
+  // windows.create with the mark "job" (C10, the job window): job-window.js.
+  createJob(scope, data, op) {
+    return this.job.create(scope, data, op, NO_LIST);
   }
 
   // tabs.create and windows.create (C10, each tab's scope): the scope of the
@@ -379,6 +399,7 @@ export class Receiver {
       const scope = this.map.removed(tabId);
       this.popups.removed(tabId);
       this.guard.removed(tabId);
+      this.job.tabRemoved(tabId);
       this.emit("tabs.onRemoved", { tabId, removeInfo });
       this.removals.tabRemoved(tabId);
       if (scope !== undefined) {
@@ -404,6 +425,7 @@ export class Receiver {
       if (incognito) this.map.noteTab({ id: addedTabId, incognito: true });
       this.popups.removed(removedTabId);
       this.guard.replaced(addedTabId, removedTabId);
+      this.job.replaced(addedTabId, removedTabId);
       const got = this.adoptTab(addedTabId, from);
       this.emit("tabs.onReplaced", { addedTabId, removedTabId });
       this.removals.tabRemoved(removedTabId);

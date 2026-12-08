@@ -28,6 +28,13 @@
 // scope's list does not apply to them (C5, the fetch window's rules). A
 // popup or a replaced tab of a fetch tab is a fetch tab. A fetch tab that
 // closed or was replaced stays one for TOMBSTONE_MS (wasFetch).
+//
+// The job tabs of the triggered jobs (C10, the job window; job-window.js) are
+// in the map with their job's scope, as agent tabs of the default context are:
+// bridge.tabScopes names them. They have no key tab:<id> in the copy (a worker
+// that starts again closes them). A popup or a replaced tab of a job tab is a
+// job tab. A job tab that closed or was replaced stays one for TOMBSTONE_MS
+// (wasJob).
 import { NO_SCOPES, isScope } from "./scopes.js";
 
 export const TOMBSTONE_MS = 10000;
@@ -50,6 +57,8 @@ export class TabMap {
   #keptActs = new Map(); // tabId -> until: act tabs that closed or were replaced
   #fetches = new Set(); // the fetch tabs of PageFetch (fetch-window.js)
   #keptFetches = new Map(); // tabId -> until: fetch tabs that closed or were replaced
+  #jobs = new Set(); // the job tabs of the triggered jobs (job-window.js)
+  #keptJobs = new Map(); // tabId -> until: job tabs that closed or were replaced
   #restored = false;
   #restoring = null;
   // The object of the last set_scopes (it applies now), and the last applied one.
@@ -152,7 +161,7 @@ export class TabMap {
 
   #prune() {
     const now = this.#clock.now();
-    for (const m of [this.#kept, this.#keptOrphans, this.#gone, this.#keptMarks, this.#keptActs, this.#keptFetches]) {
+    for (const m of [this.#kept, this.#keptOrphans, this.#gone, this.#keptMarks, this.#keptActs, this.#keptFetches, this.#keptJobs]) {
       for (const [k, v] of m) if ((typeof v === "number" ? v : v.until) <= now) m.delete(k);
     }
   }
@@ -258,27 +267,27 @@ export class TabMap {
     if (tab && Number.isInteger(tab.id) && tab.incognito === true) this.#incognito.add(tab.id);
   }
 
-  // An incognito tab: one that the receiver knows (an act tab and a fetch
-  // tab are). A tab that the start's read missed (it failed) counts as a tab
-  // of the default context.
+  // An incognito tab: one that the receiver knows (an act tab, a fetch tab
+  // and a job tab are). A tab that the start's read missed (it failed) counts
+  // as a tab of the default context.
   isIncognito(tabId) {
-    return this.#incognito.has(tabId) || this.#acts.has(tabId) || this.#fetches.has(tabId);
+    return this.#incognito.has(tabId) || this.isServiceTab(tabId);
   }
 
-  // An incognito tab that is no act tab and no fetch tab: the operator's own (C5, C10).
+  // An incognito tab that is no act tab, no fetch tab and no job tab: the operator's own (C5, C10).
   isOtherIncognito(tabId) {
-    return this.#incognito.has(tabId) && !this.#acts.has(tabId) && !this.#fetches.has(tabId);
+    return this.#incognito.has(tabId) && !this.isServiceTab(tabId);
   }
 
-  // An act tab or a fetch tab: the incognito tabs of agent-browser's service,
-  // which its own session attaches (C10).
+  // An act tab, a fetch tab or a job tab: the incognito tabs of agent-browser's
+  // service, which its own sessions attach (C10).
   isServiceTab(tabId) {
-    return this.#acts.has(tabId) || this.#fetches.has(tabId);
+    return this.#acts.has(tabId) || this.#fetches.has(tabId) || this.#jobs.has(tabId);
   }
 
   // Some incognito tab is open.
   hasIncognito() {
-    return this.#incognito.size > 0 || this.#acts.size > 0 || this.#fetches.size > 0;
+    return this.#incognito.size > 0 || this.#acts.size > 0 || this.#fetches.size > 0 || this.#jobs.size > 0;
   }
 
   // ---- the act tabs ----
@@ -337,6 +346,34 @@ export class TabMap {
     return true;
   }
 
+  // ---- the job tabs ----
+
+  // A job tab now (not one that closed).
+  isJob(tabId) {
+    return this.#jobs.has(tabId);
+  }
+
+  // A job tab now, or one that closed or was replaced in the last TOMBSTONE_MS.
+  wasJob(tabId) {
+    this.#prune();
+    return this.#jobs.has(tabId) || this.#keptJobs.has(tabId);
+  }
+
+  addJob(tabId) {
+    this.#jobs.add(tabId);
+  }
+
+  jobs() {
+    return [...this.#jobs];
+  }
+
+  #leaveJobs(tabId) {
+    if (!this.#jobs.delete(tabId)) return false;
+    this.#prune();
+    this.#keptJobs.set(tabId, this.#clock.now() + TOMBSTONE_MS);
+    return true;
+  }
+
   // ---- the events ----
 
   // tabs.onRemoved: the entry, the orphan membership and the mark leave, and
@@ -349,6 +386,7 @@ export class TabMap {
     this.#leaveMarks(tabId);
     this.#leaveActs(tabId);
     this.#leaveFetches(tabId);
+    this.#leaveJobs(tabId);
     this.#gone.set(tabId, this.#clock.now() + TOMBSTONE_MS);
     return scope;
   }
@@ -358,12 +396,14 @@ export class TabMap {
   // or a kept membership of one (the set spreads as the mark does), else its
   // entry, {mark: true} for a marked tab, else its kept entry or kept mark,
   // else null (no scope). The entry of an act tab (or a kept one) gives
-  // {scope, act: true}: the new tab is an act tab too. A fetch tab (or a
-  // kept one) gives {fetch: true}: the new tab is a fetch tab too.
+  // {scope, act: true}: the new tab is an act tab too, and that of a job tab
+  // {scope, job: true}. A fetch tab (or a kept one) gives {fetch: true}: the
+  // new tab is a fetch tab too.
   opener(tabId) {
     this.#prune();
     if (this.#fetches.has(tabId) || this.#keptFetches.has(tabId)) return { fetch: true };
-    const act = this.#acts.has(tabId) || this.#keptActs.has(tabId) ? { act: true } : {};
+    const act = this.#acts.has(tabId) || this.#keptActs.has(tabId) ? { act: true }
+      : this.#jobs.has(tabId) || this.#keptJobs.has(tabId) ? { job: true } : {};
     if (this.#orphans.has(tabId) || this.#keptOrphans.has(tabId)) return { orphan: true };
     if (this.#entries.has(tabId)) return { scope: this.#entries.get(tabId), ...act };
     if (this.#marks.has(tabId)) return { mark: true };
@@ -377,9 +417,9 @@ export class TabMap {
   // list never enters the map: its tab joins the orphan set. Before it, such
   // a tab enters the map with its scope (that set_scopes sweeps it). A tab of
   // a marked tab is marked, a tab of an act tab is an act tab, and a tab of
-  // a fetch tab is a fetch tab (not in the map). Gives {orphan: true},
-  // {mark: true}, {fetch: true}, {scope} or {scope, act: true} (the tab
-  // entered the map) or null.
+  // a fetch tab is a fetch tab (not in the map), and a tab of a job tab is a
+  // job tab. Gives {orphan: true}, {mark: true}, {fetch: true}, {scope},
+  // {scope, act: true} or {scope, job: true} (the tab entered the map) or null.
   adopt(tabId, from) {
     if (from === null) return null;
     if (from.fetch) {
@@ -399,6 +439,10 @@ export class TabMap {
       this.#acts.add(tabId);
       return { scope: from.scope, act: true };
     }
+    if (from.job) {
+      this.#jobs.add(tabId);
+      return { scope: from.scope, job: true };
+    }
     return { scope: from.scope };
   }
 
@@ -412,6 +456,7 @@ export class TabMap {
     this.#leaveMarks(tabId);
     this.#leaveActs(tabId);
     this.#leaveFetches(tabId);
+    this.#leaveJobs(tabId);
   }
 
   // ---- set_scopes ----

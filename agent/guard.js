@@ -25,9 +25,11 @@
 // each see it.
 //
 // No log line holds a URL or a host, and no notice comes from an act tab or
-// from another incognito tab; the guard never acts on the latter. The guard
-// skips a fetch tab of PageFetch (C10, the fetch window): no about:blank and
-// no notice, because the scope's list does not apply to it (C5).
+// from the operator's own incognito tab; the guard never acts on the latter.
+// The guard skips a fetch tab of PageFetch (C10, the fetch window): no
+// about:blank and no notice, because the scope's list does not apply to it
+// (C5). A job tab (C10, the job window) is an agent tab of its job's scope
+// here: about:blank and a notice, as for any tab of a scope.
 import { call } from "./attach.js";
 import { covers } from "./lib/domains.js";
 import { BLOCKED } from "./popups.js";

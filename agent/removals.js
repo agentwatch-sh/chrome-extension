@@ -105,15 +105,18 @@ export class Removals {
   #att;
   #map;
   #clock;
+  #closable;
   #chain = Promise.resolve();
   #pending = new Map(); // tabId -> Set(Close)
   #gates = new Map(); // tabId -> a promise: the later commands of the tab wait for it
 
-  constructor(chrome, { att, map, clock }) {
+  // closable(tabId): an incognito tab that a client may close all the same (a job popup: job-window.js).
+  constructor(chrome, { att, map, clock, closable = () => false }) {
     this.#chrome = chrome;
     this.#att = att;
     this.#map = map;
     this.#clock = clock;
+    this.#closable = closable;
   }
 
   isPending(tabId) {
@@ -383,10 +386,11 @@ export class Removals {
       if (op.stale()) return answer.reject(stale());
       if (op.expired) return answer.reject(new Error("timeout"));
       // The orphan set's check (and the restore tab's and the mark's) when the item starts.
-      if (this.#map.isOrphan(tabId) || this.#map.isMarked(tabId) || this.#att.isRestoreTab(tabId) || this.#map.isIncognito(tabId)) return answer.reject(new Error(NOT_AGENT_TAB));
+      const closable = this.#closable(tabId);
+      if (this.#map.isOrphan(tabId) || this.#map.isMarked(tabId) || this.#att.isRestoreTab(tabId) || (this.#map.isIncognito(tabId) && !closable)) return answer.reject(new Error(NOT_AGENT_TAB));
       // The item's own read refuses an incognito tab too: also one that the
       // map does not know (a start whose read failed; review-ce44b R2).
-      const refuse = (tabs) => (tabs.some((t) => t.id === tabId && t.incognito === true) ? NOT_AGENT_TAB : null);
+      const refuse = (tabs) => (!closable && tabs.some((t) => t.id === tabId && t.incognito === true) ? NOT_AGENT_TAB : null);
       const r = await this.#item({ ids: [tabId], start: (id) => this.#receiverClose(id), refuse });
       if (r.error) return answer.reject(r.error);
       const c = r.closes[0];

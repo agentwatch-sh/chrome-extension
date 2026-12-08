@@ -160,7 +160,7 @@ test("C4 states the set_scopes request and answer, and the receiver's hello with
   assert.ok(C4.includes("`" + JSON.stringify({ ...helloV.hello, version: "<manifest version>" }) + "`"), "C4 shows the hello");
   // The feature act: the act of the stored sign-ins (board ab-v16.97.3); the feature fetch: PageFetch's fetch window (board ab-v16.102);
   // the feature blanket: a local scope's "*" (board ab-4wh.2).
-  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes"]);
+  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job"]);
   assert.deepEqual(helloV.hello.channels, CHANNELS);
   assert.ok(C4.includes("`test/vectors/hello.json`") && C4.includes("`test/vectors/scopes.json`"), "C4 names the vectors");
 });
@@ -592,8 +592,8 @@ function kindFits(kind, a) {
         (!Object.hasOwn(a, "focused") || typeof a.focused === "boolean") &&
         ["left", "top", "width", "height"].every((k) => !Object.hasOwn(a, k) || int(a[k])) &&
         (!Object.hasOwn(a, "incognito") || a.incognito === true);
-    // The mark of an act window (board ab-v16.97.3).
-    case "mark": return a === "act" || a === "fetch";
+    // The mark of an act window (board ab-v16.97.3), a fetch window or a job window.
+    case "mark": return a === "act" || a === "fetch" || a === "job";
     case "windowUpdate":
       return isObj(a) && Object.keys(a).length > 0 && onlyKeys(a, ["left", "top", "width", "height", "state", "focused"]) &&
         (!Object.hasOwn(a, "focused") || typeof a.focused === "boolean") &&
@@ -608,9 +608,9 @@ function kindFits(kind, a) {
     default: return false;
   }
 }
-// The pair rule of windows.create (C10, board ab-v16.97.3; the mark fetch since board ab-v16.102): incognito only
-// with a mark (act or fetch), and a mark only with incognito true.
-const pairFits = (o, args) => o.op !== "windows.create" || (args[2] === "act" || args[2] === "fetch") === Object.hasOwn(args[0], "incognito");
+// The pair rule of windows.create (C10, board ab-v16.97.3; the mark fetch since board ab-v16.102, the mark job since
+// the job window): incognito only with a mark, and a mark only with incognito true.
+const pairFits = (o, args) => o.op !== "windows.create" || ["act", "fetch", "job"].includes(args[2]) === Object.hasOwn(args[0], "incognito");
 function argsFit(o, args) {
   if (!Array.isArray(args) || args.length < o.required || args.length > o.args.length) return false;
   return args.every((a, i) => kindFits(o.kinds[i], a)) && pairFits(o, args);
@@ -2011,7 +2011,7 @@ test("C4 states the act's three requests with their shapes, their checks in orde
     "The shared vector: `test/vectors/act.json`",
   ]) assert.ok(says(act, s), `C4 says: ${s}`);
   assert.ok(says(C4, "The act's caller waits 10 s for `act_rules`, `act_cookies` and `act_end`, and 10 s for `pay_cookies_copy` and `pay_merchant_block`."));
-  assert.ok(says(C4, "(`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the card payment's pay act requests, below, a local scope's `\"*\"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, and a remote scope's `\"*\"` in the repo shape, below)"));
+  assert.ok(says(C4, "(`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the card payment's pay act requests, below, a local scope's `\"*\"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope's `\"*\"` in the repo shape, below, and the triggered jobs' job window, below)"));
   for (const e of actV.errors.main) assert.ok(act.includes("`" + e + "`"), `C4 names the error ${e}`);
   assert.deepEqual(actV.features, helloV.hello.features);
 });
@@ -2071,7 +2071,7 @@ test("C5 states the act's rules A to E with their conditions, ids, priorities, t
     "An act tab of the stored sign-ins sends no `blocked`, and neither does one that closed or was replaced in the last `TOMBSTONE_MS` (C10, the act window; board ab-v16.97.3)",
     "(agent-browser C11 counts such blocks with the requests that the act's block stopped).",
     "The guard still sends such a tab to `about:blank`.",
-    "An incognito tab that is no act tab (the operator's own) sends no `blocked`, and the guard never sends it to `about:blank`: no notice of the receiver names a host of the operator's incognito pages (review-ce44 B1).",
+    "An incognito tab that is no act tab, no fetch tab and no job tab (the operator's own) sends no `blocked`, and the guard never sends it to `about:blank`: no notice of the receiver names a host of the operator's incognito pages (review-ce44 B1).",
   ]) assert.ok(says(C5, s), `C5 says: ${s}`);
   // The old wordings are gone.
   for (const s of ["`initiatorDomains` [H]", "a service worker's WebSocket to a subdomain or another port of a host of S (C is by host); a top-level or popup request", "so it has no list, and no rule allows it.", "no host of the operator's incognito pages leaves the receiver", "counts as a tab of the default context until it closes", "in the moment before that popup joins T", "So its first navigation, which static rule 1"]) {
@@ -2102,7 +2102,7 @@ test("C10 states the act window: the mark and the pair rule, the steps of window
   for (const s of [
     "The receiver's manifest has `\"incognito\": \"spanning\"`, Chrome's default for an extension, written out",
     "asks Chrome whether it allows the receiver in incognito (`chrome.extension.isAllowedIncognitoAccess`, its first chrome call): else `not allowed in incognito`, and no window opens",
-    "ends a left act, as `act_end` does (C4)",
+    "ends a left job window, as `job_end` does (C4; the job window, below): when a tab of it stays open, `another private window is open`. Then it ends a left act, as `act_end` does (C4)",
     "When a tab of it stays open: `another private window is open`; when its rules do not go: `rules not removed` (review-ce44 N6);",
     "while any incognito tab is open (for example one that the operator opened in the live view; all incognito windows of a profile share one context), `another private window is open`, and no window opens",
     "keeps the window as an act window, with the key `act:<windowId>` in the copy",
@@ -2111,10 +2111,10 @@ test("C10 states the act window: the mark and the pair rule, the steps of window
     "The act's caller hides it and its window from every client (agent-browser C11).",
     "A popup of an act tab, and the added tab of its `tabs.onReplaced`, is an act tab too, with its scope and no `bridge.tabScope`",
     "Such a tab joins the act's rules A, B, D and E (C5) before its scope rule, and the copy gets its key `acttab:<id>` (no key `tab:<id>`), so a worker that starts again closes it.",
-    "The eager attach skips every incognito tab (the hold, above), so only the act's caller attaches the act tab.",
+    "The eager attach skips every incognito tab but a job tab (the hold, above), so only the act's caller attaches the act tab.",
     "`windows.get` of an act window answers as for any window.",
     "No op moves, resizes, selects, closes or fills an act tab or an act window: `tabs.update` and `tabs.remove` of an act tab, and a client's `Page.close` on its own session, get `not an agent tab`; `windows.update` of an act window or of an act popup's window, and a `tabs.create` with its `windowId`, get `not an agent window` (the tab checks, above). Only `act_end` closes an act tab.",
-    "Every other incognito tab (no act tab and no fetch tab: the fetch window, below) is no agent tab (review-ce44 B1).",
+    "Every other incognito tab (no act tab, no fetch tab and no job tab: the fetch window and the job window, below) is no agent tab (review-ce44 B1).",
     "It gets no scope and no operator mark, so it fails closed: no rule allows it, and static rule 1 blocks its main frames (C5).",
     "The eager attach skips it; `debugger.attach`, `tabs.update` and `tabs.remove` of it, and a `Page.close` on its own session, get `not an agent tab`, with no attach for a close; `windows.update` of its window and a `tabs.create` into its window get `not an agent window`; `downloads.search` leaves its downloads out, and `downloads.cancel` of one gets `not an agent download`; C5's guard sends it no `about:blank` and no `blocked`, also before the map knows it (the guard reads the tab: C5, `blocked`); and C5's closing rule and sweep never close it.",
     "A client's tab never goes into an incognito window (review-ce44 N9).",
@@ -2135,12 +2135,12 @@ test("C10 states the act window: the mark and the pair rule, the steps of window
     "`mark` (`windows.create`): the string `act`, the mark of an act window",
     "The pair rule of `windows.create`: `incognito` comes only with a mark, and a mark only with `incognito` `true`; else `bad args`.",
     "2. The args: their count, then the kind of each arg, then the pair rule of `windows.create` (below); else `bad args`.",
-    "`debugger.attach` of an incognito tab that is no act tab and no fetch tab (the fetch window, below) gets `not an agent tab`",
-    "`tabs.update` and `tabs.remove` of any incognito tab (an act tab, and the operator's own) get `not an agent tab`, with no attach for a close and no change of the tab",
-    "A client's `Page.close` on the own session of an incognito tab gets `not an agent tab` too: only `act_end` (C4) closes an act tab.",
+    "`debugger.attach` of an incognito tab that is no act tab, no fetch tab (the fetch window, below) and no job tab (the job window, below) gets `not an agent tab`",
+    "`tabs.update` and `tabs.remove` of any incognito tab (an act tab, a fetch tab, a job tab, and the operator's own; `tabs.remove` of a job popup excepted: the job window, below) get `not an agent tab`, with no attach for a close and no change of the tab",
+    "A client's `Page.close` on the own session of an incognito tab gets `not an agent tab` too: only `act_end` (C4) closes an act tab, only `fetch_end` a fetch tab, and only `job_end` the first tab of a job window (a job popup closes as an agent tab: the job window, below).",
     "for any other window the receiver reads the window first (`windows.get`), and an incognito window (an act popup's, the operator's) gets `not an agent window` too, with no `windows.update` and no `tabs.create`.",
     "a tab of no scope, a marked tab and an act tab (the act window, below) are not in it.",
-    "It skips every incognito tab (the act window, below): only the act's own `debugger.attach` attaches the act tab.",
+    "It skips every incognito tab but a job tab (the act window, below): only the act's own `debugger.attach` attaches the act tab.",
     "An incognito tab gets no mark (the act window, below).",
     "5. ends the act of the stored sign-ins (the act window, below; board ab-v16.97.3)",
     "At the worker's start it closes every incognito tab while the act's rules still hold, and then removes the rules (the act window, below: the start's sweep).",
@@ -2154,8 +2154,8 @@ test("C10 states the act window: the mark and the pair rule, the steps of window
   assert.ok(says(ops.get("windows.create")[3], "With the mark `act` and `incognito` `true` (the pair rule): the act window (below)."), "windows.create row");
   assert.ok(says(ops.get("tabs.create")[3], "The `windowId` of an incognito window gets `not an agent window`, and opens no tab; with no `windowId` while an incognito tab is open, the tab opens in a window of the default context; a tab that Chrome still opens in an incognito window closes, and the op answers `not an agent window` (the act window, below)."), "tabs.create row");
   assert.ok(says(ops.get("tabs.update")[3], "`chrome.tabs.update`, after `chrome.tabs.get` of the tab. An incognito tab gets `not an agent tab` (the act window, below)."), "tabs.update row");
-  assert.ok(says(ops.get("downloads.search")[3], "`chrome.downloads.search`, with each download of an incognito tab left out (the act window, below)."), "downloads.search row");
-  assert.ok(says(ops.get("downloads.cancel")[3], "`chrome.downloads.cancel`, after `chrome.downloads.search` of it. A download of an incognito tab gets `not an agent download` (the act window, below)."), "downloads.cancel row");
+  assert.ok(says(ops.get("downloads.search")[3], "`chrome.downloads.search`, with each download of an incognito tab left out (the act window, below), except while a job tab is open and no act tab and no fetch tab is (the job window, below)."), "downloads.search row");
+  assert.ok(says(ops.get("downloads.cancel")[3], "`chrome.downloads.cancel`, after `chrome.downloads.search` of it. A download of an incognito tab gets `not an agent download` (the act window, below), except while a job tab is open and no act tab and no fetch tab is (the job window, below)."), "downloads.cancel row");
   assert.ok(says(ops.get("tabs.remove")[3], "An incognito tab gets `not an agent tab` (the act window, below)."), "tabs.remove row");
   assert.ok(says(ops.get("debugger.sendCommand")[3], "on an incognito tab it gets `not an agent tab` (the act window, below)."), "debugger.sendCommand row");
   const evs = table(C10, "| Event | Fields | When |");
@@ -2204,13 +2204,13 @@ test("review-ce44b and the daemon lead's P1: C5 and C10 state R1's item, the exa
   ]) assert.ok(says(C5, s), `C5 says: ${s}`);
   for (const s of [
     "for a tab that the map knows with no chrome call; else `tabs.update` reads the tab first (`tabs.get`; a read that fails goes on), and `tabs.remove` refuses it from its item's own read of the tabs (review-ce44b R2); `tabs.remove` also checks the map again when its item starts.",
-    "`downloads.search` leaves each download of an incognito tab (`incognito` `true`) out of its answer, and `downloads.cancel` of one gets `not an agent download`, with no cancel (it reads the download first with `downloads.search`).",
+    "`downloads.search` leaves each download of an incognito tab (`incognito` `true`) out of its answer, and `downloads.cancel` of one gets `not an agent download`, with no cancel (it reads the download first with `downloads.search`), except a job's download while a job tab is open and no act tab and no fetch tab is (the job window, below).",
     "So the URL and the title of the operator's incognito pages reach the relay in these events and reads, as for every tab; only the receiver's own notices (`blocked`) never name their host (C5).",
     // P1.
     "The start's sweep (the daemon lead's P1). At the worker's start, when the act's rules are or may be in force (the start found ids 10 to 77, or its removal of the session rules failed or came late) or the copy names an act window or an act tab, the receiver closes every incognito tab that is open, in one item of the removal queue (the receiver's close), and only then removes the act's rules.",
     "While an act runs, every incognito tab belongs to it, because no act window opens while another private window is open; so an act tab whose key had not reached the copy closes too, and so does a private window that the operator opened during an act's seconds.",
     "This holds also when the read of the copy fails or comes after `RESTORE_MAX_MS`.",
-    "When a tab does not close, the act's rules stay (fail closed), and the next link change or act window tries again, with the same rule (every incognito tab but a fetch tab of this worker and a popup of one: review-46 N3), until one end succeeds.",
+    "When a tab does not close, the act's rules stay (fail closed), and the next link change or act window tries again, with the same rule (every incognito tab but a fetch tab or a job tab of this worker and a popup of one: review-46 N3), until one end succeeds.",
   ]) assert.ok(says(C10, s), `C10 says: ${s}`);
   assert.ok(C10.includes("`not an agent download`"), "the error text");
 });
@@ -2292,7 +2292,7 @@ test("C4 states PageFetch's fetch window: the feature fetch by membership, fetch
   ]) assert.ok(says(part, s), `C4 says: ${s}`);
   for (const e of fetchV.errors.main) assert.ok(part.includes("`" + e + "`"), `C4 names the error ${e}`);
   assert.ok(says(C4, "The fetch's caller waits 10 s for `fetch_end`."));
-  assert.ok(says(C4, "the request of PageFetch's fetch window (below): `fetch_end`; and the request of the storage export (below): `export_storage`."));
+  assert.ok(says(C4, "the request of PageFetch's fetch window (below): `fetch_end`; the request of the storage export (below): `export_storage`; and the two requests of the triggered jobs' job window (below): `job_cookies` and `job_end`."));
   assert.deepEqual(fetchV.features, helloV.hello.features);
   assert.ok(says(protocol, "A receiver without it answers `fetch_end` `unknown op` (channel `main`) and the mark `fetch` of `windows.create` `bad args`."));
 });
@@ -2328,16 +2328,17 @@ test("C5 states the fetch window's rules with the code's ids, priorities, patter
 
 test("C10 states the fetch window: the mark and the pair rule, the steps of windows.create, one private window at a time, the fetch tab's state, the exclusions, the end and the vector", () => {
   for (const s of [
-    "or the string `fetch`, the mark of a fetch window (the fetch window, below; board ab-v16.102).",
+    "the string `fetch`, the mark of a fetch window (the fetch window, below; board ab-v16.102), or the string `job`, the mark of a job window (the job window, below).",
     "The pair rule of `windows.create`: `incognito` comes only with a mark, and a mark only with `incognito` `true`; else `bad args`.",
     "With the mark `fetch` and `incognito` `true` (the pair rule): the fetch window (below); its scope needs no list, and its tab gets no scope.",
     "Never for a fetch tab (the fetch window, below).",
     "6. ends PageFetch's fetch window (the fetch window, below; board ab-v16.102)",
     "**The fetch window (board ab-v16.102).**",
     "`windows.create` with `[createData, scope, \"fetch\"]`",
-    "ends a left fetch window, as `fetch_end` does (C4)",
-    "One private window at a time: the act's work (its window, `act_rules`, `act_cookies` and `act_end`) and the fetch's work (its window and `fetch_end`) run one at a time, in one chain of the receiver.",
-    "Neither ends the other: a fetch window ends only a left fetch window, and an act window only a left act; the start's sweep of one kind leaves each tab of the other kind that this worker opened and each popup of one, also when the sweep is still owed after a failure (review-46 N3).",
+    "Then it ends a left fetch window, as `fetch_end` does (C4)",
+    "One private window at a time: the act's work (its window, `act_rules`, `act_cookies` and `act_end`), the fetch's work (its window and `fetch_end`) and the job's work (its window, `job_cookies` and `job_end`: the job window, below) run one at a time, in one chain of the receiver.",
+    "An act window and a fetch window never end each other: a fetch window ends only a left fetch window and a left job window, and an act window only a left act and a left job window; a job window ends only a left job window.",
+    "The start's sweep of one kind leaves each tab of the other kinds that this worker opened and each popup of one, also when the sweep is still owed after a failure (review-46 N3).",
     "then probes the off-the-record profile, as the act window's step 4 does: while Chrome still holds it, or the probe fails with another error than `Invalid cookie store id: \"1\".`, `another private window is open` too (review-46 N1, review-46b B1);",
     "then probes the off-the-record profile (`cookies.getAll({storeId: \"1\"})`, review-46 N1 and review-46b B1).",
     "Exactly Chrome's error `Invalid cookie store id: \"1\".` means that no such profile exists, and the receiver goes on.",
@@ -2346,6 +2347,7 @@ test("C10 states the fetch window: the mark and the pair rule, the steps of wind
     "- A download of a fetch window is cancelled by the receiver (review-168 B2): at each `downloads.onCreated` of an incognito download (`incognito` `true`) while a fetch window, a fetch tab or the fetch window's rules are there, the receiver calls `downloads.cancel` for it itself.",
     // re-check 46C note 3 (receiver 0.3.14).
     "The one exception (re-check 46C note 3, receiver 0.3.14): while an act tab is open and no fetch tab is, the receiver cancels none.",
+    "The second exception (the job window, below): while a job tab is open and no fetch tab is, the receiver cancels none either.",
     "so such a download is the act's or the operator's; the fetch window's rules are then left ones, for example those of a `fetch_end` that answered `rules not removed`, or of a link change's or a start's end that did not remove them.",
     "A private window that the operator opens while a fetch tab is open shares the fetch's context, and the receiver cancels its downloads too.",
     "While only the fetch window's rules are left (no fetch tab is open), such a window has a context of its own once Chrome has dropped the fetch's, but the receiver still cancels its downloads until the rules go, except while an act tab is open (the exception, above).",
@@ -2363,6 +2365,110 @@ test("C10 states the fetch window: the mark and the pair rule, the steps of wind
   assert.ok(!argsFit(opByName.get("windows.create"), [{ url: "about:blank" }, "my-repo", "fetch"]), "the pair rule: the mark fetch only with incognito");
 });
 
+// ---- the triggered jobs' job window (C4, C5, C10; agent-browser's design note
+// docs/superpowers/specs/2026-12-08-job-private-window-design.md) ----
+
+const jobV = JSON.parse(read("test/vectors/job.json"));
+
+test("C4 states the triggered jobs' job window: the feature job, job_cookies with pay_cookies_copy's rules, job_end with its download guard and its errors, the order at the job's end, the waits and the vector", () => {
+  const all = flat(C4);
+  const at = all.indexOf("**The triggered jobs' job window.**");
+  assert.ok(at > 0, "C4 has the part");
+  const part = all.slice(at, all.indexOf("**The blanket profile", at));
+  for (const s of [
+    "Two requests of channel `main` serve it. Only the job's caller sends them: from stage 3, on a box whose switch is on, agent-browser's service. The daemon never sends them.",
+    "The hello's `features` holds `\"job\"` when the receiver has the job window (the mark `job` of `windows.create`), `job_cookies`, `job_end`, the downloads ops on a job's items and `downloads.erase` (C10).",
+    '`{"t":"req","id":"<id>","op":"job_cookies","tab":<job tab>,"domain":"<site>"}` -> `{"count":<cookies written>}`.',
+    "It has `pay_cookies_copy`'s rules (above) for a job tab.",
+    "This is the second narrow exception to review-ce44 N10, for a job: the answer holds the count only, never a name or a value, and no log line holds one.",
+    "No request copies a cookie of a job's store back into the default context.",
+    '`{"t":"req","id":"<id>","op":"job_end"}` -> `{"closed":<tabs closed>}`.',
+    "the receiver first reads the downloads in progress (`downloads.search` with `{\"state\":\"in_progress\"}`) and cancels each incognito one (`downloads.cancel`): the download guard.",
+    "A read or a cancel that fails answers `job not closed`, and no tab closes.",
+    "While a tab of the job is open, the answer is `job not closed`.",
+    "With no job window, the answer is `{\"closed\":0}`, and no download is cancelled.",
+    "So the job's caller ends the capture, cancels each unfinished download of the job's tabs and ends its handling of each download of the job's tabs first, and only then sends `job_end`",
+    "A job window that a failed `job_end` left ends at the next act window's, fetch window's or job window's open (C10, the job window).",
+    "A link change and the worker's start end the job window too (C10, the job window).",
+    "The shared vector: `test/vectors/job.json`",
+  ]) assert.ok(says(part, s), `C4 says: ${s}`);
+  for (const e of jobV.errors.main) assert.ok(part.includes("`" + e + "`"), `C4 names the error ${e}`);
+  assert.ok(says(C4, "The job's caller waits 10 s for `job_cookies` and for each `job_end`."));
+  assert.deepEqual(jobV.features, helloV.hello.features);
+  assert.ok(typeof helloV.jobNote === "string" && helloV.jobNote.includes("job"), "hello.json names the feature job");
+  assert.ok(says(protocol, "A receiver without it answers `job_cookies` and `job_end` `unknown op` (channel `main`), `downloads.erase` `unknown op`, and the mark `job` of `windows.create` `bad args`."));
+  // The vector's requests and answers have the text's shapes.
+  assert.deepEqual(Object.keys(jobV.cookiesReq).sort(), ["domain", "id", "op", "t", "tab"]);
+  assert.deepEqual(Object.keys(jobV.cookiesRes.data), ["count"]);
+  assert.deepEqual(Object.keys(jobV.endReq).sort(), ["id", "op", "t"]);
+  assert.deepEqual(Object.keys(jobV.endRes.data), ["closed"]);
+  for (const v of jobV.badCookies) assert.ok(jobV.errors.main.includes(v.error), v.req.id);
+});
+
+test("C5 states the job tab: its scope's list and scope rule, the guard and blocked as for an agent tab, and no close by the closing rule or the sweep", () => {
+  for (const s of [
+    "A job tab of the triggered jobs (C10, the job window) is a tab of its job's scope, as an agent tab of the default context is: its list is its scope's list (the kind's sites), its scope rule and the guard hold for it, and no rule of the act or of the fetch window names it (no rule 78); the closing rule and the sweep never close it (C10, the job window).",
+    "So it never closes a job tab either (C10, the job window).",
+    "A job tab is a tab of its scope too, but the sweep never closes it (C10, the job window); while its scope has no list, no rule allows its main frames.",
+    "A job tab of the triggered jobs sends `blocked` with its job's scope, and the guard sends it to `about:blank`, as an agent tab of the default context (C10, the job window): its covered set is its scope's list.",
+  ]) assert.ok(says(C5, s), `C5 says: ${s}`);
+});
+
+test("C10 states the job window: the mark and the pair rule, the steps of windows.create, the job tab as an agent tab, its eager attach, the exclusions, the downloads ops, downloads.erase, the end, the limits and the vector", () => {
+  const all = flat(C10);
+  const at = all.indexOf("**The job window.**");
+  assert.ok(at > 0, "C10 has the part");
+  const part = all.slice(at, all.indexOf("**Removals and the last window", at));
+  for (const s of [
+    "`windows.create` with `[createData, scope, \"job\"]`, where `createData` has `url` `about:blank`, `incognito` `true` (the pair rule, above) and `focused` `false`, and on a Mac also `state` `minimized`",
+    "The receiver gives Chrome `createData` as it came.",
+    "1. checks the scope: `no list for this scope`, as for any new window;",
+    "2. asks Chrome whether it allows the receiver in incognito (`chrome.extension.isAllowedIncognitoAccess`, its first chrome call): else `not allowed in incognito`, and no window opens;",
+    "3. ends a left job window, as `job_end` does (C4)",
+    "It never ends an act or a fetch window;",
+    "4. reads every tab and probes the off-the-record profile, as the act window's step 4 does",
+    "6. keeps the window as a job window, with the key `job:<windowId>` in the copy",
+    "The job tab is an agent tab of the job's scope in a private window.",
+    "The copy holds no key `tab:<id>` for it: a worker that starts again closes it (below).",
+    "The copy gets its key `jobtab:<id>` (no key `tab:<id>`), so a worker that starts again closes it.",
+    "The op's last check keeps only a job tab: any other such tab is detached, and its `tabs.onCreated` has `\"attached\":false`.",
+    "Only `job_end` closes the first tab, and with it the job window.",
+    "A job popup, also one in the job window, closes by `tabs.remove` or by a client's `Page.close` on its own session, as an agent tab does: the job closes a popup whose `Fetch` or auto-attach failed (agent-browser C13).",
+    "While a job tab is open and no act tab and no fetch tab is, `downloads.search` gives the incognito items too, and `downloads.cancel` takes them",
+    "an incognito item gets `not an agent download`, and an item in progress gets `download in progress` (Chrome's erase would cancel it).",
+    "Else it calls `chrome.downloads.erase({\"id\":<downloadId>})` and answers Chrome's list of the erased ids, which is empty for an id of no item.",
+    "At the worker's start, when the copy names a job window or a job tab, the receiver closes every incognito tab that is open, in one item of the removal queue, as the act's start's sweep does.",
+    "(every incognito tab but an act tab or a fetch tab of this worker and a popup of one: review-46 N3)",
+    "While no job window or job tab is there, a link change makes no chrome call for the job.",
+    "`job_end`'s window rule first opens an `about:blank` window of the default context with `focused` `false` (removals and the last window, below)",
+    "The vector: `test/vectors/job.json`, with C4's `job_cookies` and `job_end`, the downloads ops on a job's items and `downloads.erase`.",
+  ]) assert.ok(says(part, s), `C10 says: ${s}`);
+  for (const s of [
+    "With the mark `job` and `incognito` `true` (the pair rule): the job window (below); its tab gets the scope.",
+    "A job tab is in it, with its job's scope (the job window, below).",
+    "7. ends the triggered jobs' job window (the job window, below)",
+    "It skips every incognito tab but a job tab (the act window, below)",
+    "`download in progress` (`downloads.erase`: the job window, below)",
+    "The job window (below) answers the act window's texts.",
+  ]) assert.ok(says(C10, s), `C10 says: ${s}`);
+  for (const e of jobV.errors.bridge) assert.ok(C10.includes("`" + e + "`"), `C10 names the error ${e}`);
+  for (const v of [...jobV.windowErrors, ...jobV.eraseErrors]) assert.ok(v.error === "bad args" || jobV.errors.bridge.includes(v.error), v.req.id);
+  const ops = table(C10, "| Op | Args | Result | Default wait | What the receiver does |");
+  assert.deepEqual(ops.get("downloads.erase").slice(0, 3), ["`[downloadId]`", "`[downloadId]`", "`WAIT_DEFAULT_MS`"]);
+  assert.ok(says(ops.get("tabs.remove")[3], "A job popup closes as an agent tab does (the job window, below)."), "tabs.remove row");
+  assert.ok(says(ops.get("debugger.sendCommand")[3], "A job popup closes as an agent tab does (the job window, below)."), "debugger.sendCommand row");
+  assert.ok(says(ops.get("downloads.erase")[3], "An incognito download gets `not an agent download`, and one in progress `download in progress` (the job window, below)."), "downloads.erase row");
+  // The vector's window requests fit C10's kinds and the pair rule; the bad ones break exactly that.
+  for (const req of [jobV.jobWindow.req, jobV.macWindow.req]) {
+    assert.deepEqual([req.op, req.args.length, req.args[0].incognito, req.args[0].focused, req.args[2]], ["windows.create", 3, true, false, "job"]);
+    assert.ok(argsFit(opByName.get("windows.create"), req.args), req.id);
+  }
+  assert.equal(jobV.macWindow.req.args[0].state, "minimized");
+  for (const v of jobV.windowErrors.filter((x) => x.error === "bad args")) assert.ok(!argsFit(opByName.get("windows.create"), v.req.args), v.req.id);
+  assert.ok(argsFit(opByName.get("downloads.erase"), jobV.erase.req.args));
+  assert.deepEqual(jobV.erase.chrome, ["downloads.erase", [{ id: jobV.erase.req.args[0] }]]);
+});
+
 test("the secure card checkout's pay act: C4's two requests, the feature pay, and C5's rule 90", () => {
   for (const t of [
     "the two requests of the card payment's pay act (below): `pay_cookies_copy` and `pay_merchant_block`",
@@ -2374,7 +2480,7 @@ test("the secure card checkout's pay act: C4's two requests, the feature pay, an
     "the act's caller ends the act at that error.",
     "reads no store of the default context for the act (the one exception is `pay_cookies_copy`, below, which answers no value)",
   ]) assert.ok(says(C4, t), t);
-  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes"]'));
+  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job"]'));
   assert.ok(says(C5, "Rule 90, the card payment's merchant rule (the secure card checkout; C4, `pay_merchant_block`): session rule id 90, priority 4"));
   assert.ok(says(C5, "rule 90 also blocks the merchant's requests of a worker of the act's own context: a stated limit."));
 });
@@ -2413,8 +2519,8 @@ test("the blanket profile (board ab-4wh): C4's part states the feature blanket, 
     'The shared vectors: `test/vectors/scopes.json` holds objects with `"*"` (also a remote scope\'s) and a sweep with `"*"`, and `test/vectors/hello.json` the feature.',
   ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
   // The receiver 0.3.16 (board ab-4wh.2): the hello line and its vector hold the feature; the old texts of T1 are gone.
-  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes"]') && says(C4, 'a local scope\'s `"*"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, and a remote scope\'s `"*"` in the repo shape, below);'));
-  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes"]);
+  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job"]') && says(C4, 'a local scope\'s `"*"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope\'s `"*"` in the repo shape, below, and the triggered jobs\' job window, below);'));
+  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job"]);
   for (const old of ["get it with the receiver 0.3.16 (board ab-4wh.2)", "and C5 gets its rule with that build", "as a list's frame rule loads them", "board ab-4wh.2 adds the objects with"]) assert.ok(!says(C4, old), `the old text is gone: ${old}`);
   // C5 states the public rules with the code's values.
   for (const t of [

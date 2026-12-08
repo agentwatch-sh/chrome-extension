@@ -17,6 +17,7 @@
 import { ACT_MARK, NOT_AGENT_DOWNLOAD, NOT_AGENT_WINDOW } from "./act.js";
 import { call } from "./attach.js";
 import { FETCH_MARK } from "./fetch-window.js";
+import { JOB_MARK } from "./job-window.js";
 import { normalizeEntry } from "./lib/domains.js";
 import { receiver } from "./receiver.js";
 import { NOT_AGENT_TAB } from "./removals.js";
@@ -31,6 +32,10 @@ export const MAX_GUARD_HOSTS = 16;
 export const MAX_GUARD_TABS = 1024;
 // chrome.tabs.TAB_ID_NONE: the tabId of bridge.tooLarge for an event of no tab (a download).
 const NO_TAB = -1;
+// The error text of downloads.erase for an item in progress (C10).
+export const DOWNLOAD_IN_PROGRESS = "download in progress";
+// The marks of windows.create: each opens an incognito window (the pair rule).
+const MARKS = Object.freeze([ACT_MARK, FETCH_MARK, JOB_MARK]);
 
 // ---- the kinds of args ----
 
@@ -84,13 +89,14 @@ const KINDS = {
     isObj(a) && onlyKeys(a, ["url", "active", "windowId", "index"]) && isNewUrl(a.url) &&
     optional(a, "active", isBool) && optional(a, "windowId", isId) && optional(a, "index", isId),
   tabUpdate: (a) => isObj(a) && onlyKeys(a, ["active"]) && isBool(a.active),
-  // An act window's and a fetch window's createData has incognito true (the pair rule of windows.create).
+  // An act window's, a fetch window's and a job window's createData has incognito true (the pair rule of windows.create).
   newWindow: (a) =>
     isObj(a) && onlyKeys(a, ["url", "focused", "left", "top", "width", "height", "state", "incognito"]) && isNewUrl(a.url) &&
     optional(a, "focused", isBool) && ["left", "top", "width", "height"].every((k) => optional(a, k, Number.isInteger)) &&
     optional(a, "incognito", (x) => x === true),
-  // The mark of an act window (C10, the act window) or of a fetch window (C10, the fetch window).
-  mark: (a) => a === ACT_MARK || a === FETCH_MARK,
+  // The mark of an act window (C10, the act window), of a fetch window (C10, the fetch window) or of a job window
+  // (C10, the job window).
+  mark: (a) => MARKS.includes(a),
   windowUpdate: (a) =>
     isObj(a) && Object.keys(a).length > 0 && onlyKeys(a, ["left", "top", "width", "height", "state", "focused"]) &&
     optional(a, "focused", isBool) && ["left", "top", "width", "height"].every((k) => optional(a, k, Number.isInteger)),
@@ -115,27 +121,32 @@ const noSession = (c, tabId) => c.r.map.isOrphan(tabId) || c.r.map.isMarked(tabI
 // restore tab, a tab of the orphan set and a marked tab. debugger.detach,
 // tabs.get and bridge.release stay allowed. tabs.update and tabs.remove also
 // refuse every incognito tab: the operator's own, an act tab, which only
-// act_end closes (review-ce44 B1), and a fetch tab, which only fetch_end
-// closes.
+// act_end closes (review-ce44 B1), a fetch tab, which only fetch_end closes,
+// and a job tab; but tabs.remove takes a job popup (removeTab, below).
 const agentTab = (c, [tabId]) => (c.att.isRestoreTab(tabId) || noSession(c, tabId) || c.r.map.isIncognito(tabId) ? NOT_AGENT_TAB : null);
-// debugger.attach takes an act tab or a fetch tab (the service's own session), never another incognito tab.
+// tabs.remove also takes a job popup (job-window.js): the job closes a popup as it closes one of an agent tab.
+const removeTab = (c, [tabId]) => (c.r.job.closable(tabId) ? null : agentTab(c, [tabId]));
+// debugger.attach takes an act tab, a fetch tab or a job tab (the service's own sessions), never another incognito tab.
 const attachTab = (c, [tabId]) => (c.att.isRestoreTab(tabId) || noSession(c, tabId) || c.r.map.isOtherIncognito(tabId) ? NOT_AGENT_TAB : null);
 // A command never goes to a tab of the orphan set or a marked tab, through
 // the import's attachment, or to a tab that the bridge did not attach: not an
 // agent tab first, then not attached (a marked tab is never a bridge tab, so
 // its check is one more layer).
 // A Page.close on the own session of an incognito tab is refused too: only
-// act_end closes an act tab (review-ce44 B1), and only fetch_end a fetch tab.
+// act_end closes an act tab (review-ce44 B1), only fetch_end a fetch tab, and
+// only job_end a job window's first tab (a job popup closes as an agent tab).
 const commandTab = (c, [target, method]) =>
-  noSession(c, target.tabId) || (method === "Page.close" && target.sessionId === undefined && c.r.map.isIncognito(target.tabId))
+  noSession(c, target.tabId) || (method === "Page.close" && target.sessionId === undefined && c.r.map.isIncognito(target.tabId) && !c.r.job.closable(target.tabId))
     ? NOT_AGENT_TAB : c.att.isBridgeTab(target.tabId) ? null : "not attached";
-// No client tab goes into an act window or a fetch window, and no op moves
-// or resizes one (the service moves it outside the screen at the X level).
-const serviceWindow = (c, windowId) => c.r.act.isWindow(windowId) || c.r.fetchWindow.isWindow(windowId);
+// No client tab goes into an act window, a fetch window or a job window, and
+// no op moves or resizes one (the service moves it outside the screen at the
+// X level, and a job window stays minimized on a Mac).
+const serviceWindow = (c, windowId) => c.r.act.isWindow(windowId) || c.r.fetchWindow.isWindow(windowId) || c.r.job.isWindow(windowId);
 const newTabWindow = (c, [props]) => (Object.hasOwn(props, "windowId") && serviceWindow(c, props.windowId) ? NOT_AGENT_WINDOW : null);
 const agentWindow = (c, [windowId]) => (serviceWindow(c, windowId) ? NOT_AGENT_WINDOW : null);
-// An incognito tab is no agent tab, except an act tab or a fetch tab (the
-// service's own session attaches it): all incognito tabs share one context.
+// An incognito tab is no agent tab, except an act tab, a fetch tab or a job
+// tab (the service's own sessions attach it): all incognito tabs share one
+// context.
 const incognitoTab = (c, tabId, tab) => tab && tab.incognito === true && !c.r.map.isServiceTab(tabId);
 
 // A client's Fetch.enable or Fetch.disable on a tab's own session changes
@@ -216,30 +227,47 @@ export const OPS = Object.freeze({
     return c.chrome.tabs.update(tabId, props);
   }), { tab: agentTab }),
   // The receiver's close, in the removal queue, with the window rule.
-  "tabs.remove": op(["id"], 1, (c, [tabId], o) => c.r.removals.removeTab(tabId, o), { tab: agentTab, nullResult: true }),
+  "tabs.remove": op(["id"], 1, (c, [tabId], o) => c.r.removals.removeTab(tabId, o), { tab: removeTab, nullResult: true }),
   // Also of an act window: the service reads its place before the act's first key.
   "windows.get": op(["id", "object"], 1, (c, args) => c.chrome.windows.get(...args)),
   // The window's tab gets the scope, as for tabs.create. With the mark "act"
   // (and incognito true, the pair rule): the act window (act.js). With the
   // mark "fetch" (and incognito true): the fetch window (fetch-window.js),
-  // whose tab gets no scope.
+  // whose tab gets no scope. With the mark "job" (and incognito true): the
+  // job window (job-window.js), whose tab gets the scope.
   "windows.create": op(["newWindow", "scope", "mark"], 2, (c, [data, scope, mark], o) =>
     (mark === ACT_MARK ? c.r.createAct(scope, data, o)
       : mark === FETCH_MARK ? c.r.createFetch(data, o)
-        : c.r.createTab(scope, () => c.chrome.windows.create(data), (win) => (win && Array.isArray(win.tabs) && win.tabs[0] ? win.tabs[0].id : null))),
-  { pair: ([data, , mark]) => (mark === ACT_MARK || mark === FETCH_MARK) === Object.hasOwn(data, "incognito") }),
+        : mark === JOB_MARK ? c.r.createJob(scope, data, o)
+          : c.r.createTab(scope, () => c.chrome.windows.create(data), (win) => (win && Array.isArray(win.tabs) && win.tabs[0] ? win.tabs[0].id : null))),
+  { pair: ([data, , mark]) => MARKS.includes(mark) === Object.hasOwn(data, "incognito") }),
   // An incognito window that is no act window (an act popup's, the operator's) is refused too: the receiver reads it first.
   "windows.update": op(["id", "windowUpdate"], 2, (c, [windowId, info]) => call(() => c.chrome.windows.get(windowId)).then((w) => {
     if (w && w.incognito === true) throw new Error(NOT_AGENT_WINDOW);
     return c.chrome.windows.update(windowId, info);
   }), { tab: agentWindow }),
-  // No op sees or cancels a download of an incognito tab (the operator's, or the act's; review-ce44b).
-  "downloads.search": op(["object"], 1, (c, [query]) => call(() => c.chrome.downloads.search(query))
-    .then((items) => (Array.isArray(items) ? items.filter((d) => !(d && d.incognito === true)) : items))),
-  "downloads.cancel": op(["id"], 1, (c, [id]) => call(() => c.chrome.downloads.search({ id })).then((items) => {
-    if ((Array.isArray(items) ? items : []).some((d) => d && d.incognito === true)) throw new Error(NOT_AGENT_DOWNLOAD);
-    return c.chrome.downloads.cancel(id);
-  }), { nullResult: true }),
+  // No op sees or cancels a download of an incognito tab (the operator's, or the act's; review-ce44b), except
+  // the job's items while a job tab is open and no act tab and no fetch tab is (C10, the job window).
+  "downloads.search": op(["object"], 1, (c, [query]) => {
+    const job = c.r.job.downloadsOpen;
+    return call(() => c.chrome.downloads.search(query))
+      .then((items) => (Array.isArray(items) && !job ? items.filter((d) => !(d && d.incognito === true)) : items));
+  }),
+  "downloads.cancel": op(["id"], 1, (c, [id]) => {
+    const job = c.r.job.downloadsOpen;
+    return call(() => c.chrome.downloads.search({ id })).then((items) => {
+      if (!job && (Array.isArray(items) ? items : []).some((d) => d && d.incognito === true)) throw new Error(NOT_AGENT_DOWNLOAD);
+      return c.chrome.downloads.cancel(id);
+    });
+  }, { nullResult: true }),
+  // The one-time erase of a download item of the default context (C10, the job window): never an incognito item,
+  // and never one in progress (Chrome's erase would cancel it). Answers Chrome's erased ids.
+  "downloads.erase": op(["id"], 1, (c, [id]) => call(() => c.chrome.downloads.search({ id })).then((items) => {
+    const list = Array.isArray(items) ? items : [];
+    if (list.some((d) => d && d.incognito === true)) throw new Error(NOT_AGENT_DOWNLOAD);
+    if (list.some((d) => d && d.state === "in_progress")) throw new Error(DOWNLOAD_IN_PROGRESS);
+    return call(() => c.chrome.downloads.erase({ id })).then((ids) => (Array.isArray(ids) ? ids.filter(Number.isInteger) : []));
+  })),
   "contentSettings.set": op(["contentType", "contentDetails"], 2,
     (c, [type, details]) => c.chrome.contentSettings[type].set(details), { nullResult: true }),
   "contentSettings.clear": op(["contentType"], 1, (c, [type]) => c.chrome.contentSettings[type].clear({}), { nullResult: true }),
@@ -339,6 +367,8 @@ export class Bridge {
     void this.#r.act.linkChanged();
     // And the fetch window (fetch-window.js; no chrome call when none is open).
     void this.#r.fetchWindow.linkChanged();
+    // And the job window (job-window.js; no chrome call when none is open).
+    void this.#r.job.linkChanged();
     return detached;
   }
 
@@ -397,10 +427,11 @@ export class Bridge {
         return;
       }
       const own = ownOrigin(this.#ctx, tab);
-      // An incognito tab is never attached eagerly: the act tab is the
-      // service's own, and any other is no agent tab.
+      // An incognito tab is attached eagerly only as a job tab (job-window.js):
+      // an act tab and a fetch tab are the service's own, and any other is no
+      // agent tab.
       const incognito = tab.incognito === true;
-      void att.attachNewTab(tab.id, () => own || incognito || this.#r.map.isMarked(tab.id)).then((fields) => this.#r.popups.attached(tab, fields, at));
+      void att.attachNewTab(tab.id, () => own || (incognito && !this.#r.job.eagerTakes(tab)) || this.#r.map.isMarked(tab.id)).then((fields) => this.#r.popups.attached(tab, fields, at));
     });
     c.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
       if (!isObj(changeInfo) || !["url", "title", "status"].some((k) => Object.hasOwn(changeInfo, k))) return;

@@ -174,10 +174,12 @@ export class Popups {
     });
   }
 
+  // An incognito tab only when its openerTabId is a job tab (job-window.js):
+  // it may be a job popup, and no other incognito tab is an agent tab.
   #mayLook(tabId) {
     const map = this.#r.map;
     return Number.isInteger(tabId) && !this.#popups.has(tabId) && !this.#copies.has(tabId) && !map.has(tabId) && !map.isMarked(tabId) &&
-      !map.isOrphan(tabId) && !map.isIncognito(tabId) && !map.isGone(tabId) && !this.#r.att.isRestoreTab(tabId);
+      !map.isOrphan(tabId) && (!map.isIncognito(tabId) || this.#r.job.looksUp(tabId)) && !map.isGone(tabId) && !this.#r.att.isRestoreTab(tabId);
   }
 
   async #openerOf(tabId) {
@@ -198,6 +200,8 @@ export class Popups {
 
   #adoptBy(tabId, opener) {
     if (!this.#mayLook(tabId) || this.#r.map.opener(opener) === null) return;
+    // An incognito tab takes only a job tab's scope.
+    if (this.#r.map.isIncognito(tabId) && !this.#r.map.wasJob(opener)) return;
     this.target(tabId);
     const p = this.#popups.get(tabId);
     if (!p) return;
