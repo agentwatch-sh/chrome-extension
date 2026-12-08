@@ -466,6 +466,30 @@ test("the import leaves the act's context out: no incognito tab closes in step 1
   assert.deepEqual(f.callsTo("tabs.create")[0], [{ url: "about:blank", active: true, windowId: 2 }]);
 });
 
+test("the import during an act with only the act's incognito tabs open: the restore tab is the first tab of a new window of the default context that is not focused, and no incognito tab", async () => {
+  const f = makeFakeChrome();
+  f.trackNewTabs = true;
+  const state = { v: 1, domain: "staging.example.com", url: "https://staging.example.com/", origin: "https://staging.example.com", cookies: [], storage: { local: {}, session: {}, idb: [], caches: [] } };
+  f.tabs_ = [{ id: ACT_TAB, windowId: WIN.id, incognito: true, url: "https://staging.example.com/login" }];
+  f.targets_ = [{ id: "T" + ACT_TAB, tabId: ACT_TAB, type: "page", attached: false }];
+  // As Chrome does: a windows.create without incognito opens a window of the default context.
+  f.impl["windows.create"] = async (data) => {
+    const incognito = data.incognito === true;
+    f.tabs_.push({ id: 72, windowId: 6, incognito, url: data.url });
+    f.targets_.push({ id: "T72", tabId: 72, type: "page", attached: false });
+    return { id: 6, focused: data.focused, incognito, tabs: [{ id: 72, windowId: 6, incognito, url: data.url }] };
+  };
+  const timers = { setTimer: () => ({}), clearTimer: () => {} };
+  const result = await importState(f.chrome, state, { ...timers, nonce: () => "0123456789abcdef" });
+  assert.equal(result.tabs_closed, 0, "the act tab of the origin stays");
+  assert.ok(f.tabs_.some((t) => t.id === ACT_TAB), "the act tab stays");
+  assert.deepEqual(f.callsTo("windows.create"), [[{ url: "about:blank", focused: false }]], "no incognito, not focused");
+  assert.deepEqual(f.callsTo("tabs.create"), [], "no tabs.create, which Chrome can put into the act window");
+  assert.equal(f.tabs_.find((t) => t.id === 72).incognito, false, "the restore tab is no incognito tab");
+  assert.equal(f.callsTo("tabs.update")[0][0], 72, "the restore page loads in the new window's tab");
+  assert.deepEqual(f.callsTo("debugger.attach").map(([t]) => t.tabId), [72]);
+});
+
 test("the import fails its step open tab when Chrome opens the restore tab in an incognito window", async () => {
   const f = makeFakeChrome();
   f.trackNewTabs = true;

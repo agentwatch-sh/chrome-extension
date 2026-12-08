@@ -306,10 +306,10 @@ export class Attachments {
   }
 
   // The import's restore tab (channel main, C6). The import sets a flag
-  // before it calls tabs.create (openingRestore), marks the tab as soon as it
-  // knows its id, then clears the flag (the function that openingRestore
-  // gives; it may run again), and clears the mark when it ends. Its attach and
-  // detach of that tab come through here too.
+  // before it calls tabs.create or windows.create (openingRestore), marks the
+  // tab as soon as it knows its id, then clears the flag (the function that
+  // openingRestore gives; it may run again), and clears the mark when it ends.
+  // Its attach and detach of that tab come through here too.
   openingRestore() {
     let known;
     const opening = new Promise((resolve) => (known = resolve));
