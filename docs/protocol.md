@@ -219,10 +219,10 @@ frames, the channels, the parts and the messages stay, and the shim sends the sa
 stage 3, and on a box whose switch is off, the daemon is the party, as below.
 
 - receiver -> daemon:
-  `{"t":"hello","v":2,"version":"<manifest version>","channels":["main","bridge"],"features":["scopes","act","fetch","pay","blanket","repo_scopes"]}`
+  `{"t":"hello","v":2,"version":"<manifest version>","channels":["main","bridge"],"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes"]}`
   (`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the
-  card payment's pay act requests, below, a local scope's `"*"` of the blanket profile, below, and the repo shape of
-  the repo profiles, below);
+  card payment's pay act requests, below, a local scope's `"*"` of the blanket profile, below, the repo shape of
+  the repo profiles, below, the storage export, below, and a remote scope's `"*"` in the repo shape, below);
   `{"t":"res","id":"<id>","ok":true,"data":{...}}` or `{"t":"res","id":"<id>","ok":false,"error":"<text>"}`
   (a res on the bridge channel also has `"ch":"bridge"`, and its `data` can also be a list or `null`:
   C10);
@@ -258,10 +258,12 @@ stage 3, and on a box whose switch is off, the daemon is the party, as below.
   count with no name; 0 while Chrome's reads filter by domain; board ab-dkr);
   the three requests of the act of the stored sign-ins (below): `act_rules`, `act_cookies` and
   `act_end`; the two requests of the card payment's pay act (below): `pay_cookies_copy` and
-  `pay_merchant_block`; and the request of PageFetch's fetch window (below): `fetch_end`.
-- Ids are strings. The daemon waits 10 s for `ping` and `set_scopes`, 120 s for `import`. The act's caller
-  waits 10 s for `act_rules`, `act_cookies` and `act_end`, and 10 s for `pay_cookies_copy` and
-  `pay_merchant_block`. The fetch's caller waits 10 s for `fetch_end`.
+  `pay_merchant_block`; the request of PageFetch's fetch window (below): `fetch_end`; and the request of the
+  storage export (below): `export_storage`.
+- Ids are strings. The daemon waits 10 s for `ping` and `set_scopes`, 120 s for `import`; from stage 3, agent-browser's
+  service waits 120 s for `export_storage` (the storage export, below). The act's caller waits 10 s for `act_rules`,
+  `act_cookies` and `act_end`, and 10 s for `pay_cookies_copy` and `pay_merchant_block`. The fetch's caller waits 10 s
+  for `fetch_end`.
 - A message from the receiver to the daemon is at most `MAX_TO_DAEMON = 8388608` bytes (8 MiB) of
   UTF-8 JSON: one line on the daemon's socket, without its newline. The daemon drops the link at a
   longer line, and that would fail a running import. So the receiver never sends a longer message. A
@@ -647,8 +649,10 @@ the same ID, and it does not know which profile it runs in. From stage 3, on a b
 agent-browser's service sends the value of this part, and only on the blanket Chrome's link; the daemon never sends it.
 The receiver 0.3.16 (board ab-4wh.2) has this part, and C5 states its three rules (the public rules). On the Mac (board
 ab-4wh.16) the blanket Chrome's receiver is the same package, loaded unpacked from a folder of its own: the operator
-loads it once into the blanket template, and each blanket folder starts with a copy of the template's preference
-files. The receiver needs no change for the Mac.
+loads it once into the blanket template, with 'Allow in Incognito', and each blanket folder starts with a copy of the
+template's preference files. That template serves each agent Chrome of a Mac: in repo mode each repo profile's folder
+and the profile `jobs` start with the same copy, so they load the same folder (agent-browser `docs/contracts/C12.md`,
+the repo profiles on the Mac). The receiver needs no change for the Mac.
 
 - The feature. A receiver with this part has the feature `"blanket"` in its hello's `features`. The hello line above
   and `test/vectors/hello.json` hold it.
@@ -660,11 +664,14 @@ files. The receiver needs no change for the Mac.
   the class stays blocked, as a host off a list. Only a receiver whose hello has the feature `blanket` takes the value,
   and only for a local scope of a blanket-shaped `set_scopes`: `lists` an empty object, `default` `null`, `operator`
   `null` or absent, exactly one scope (the one with `"*"`), and a good `exclude` or none (below). Any other `"*"` (a
-  remote scope's, or one in an object of another shape) counts 1 in `refused` and applies as `null`, so a `"*"` that
-  reaches a receiver of the shared profile by mistake fails closed. From stage 3 the service sends it only to such a
-  receiver, and only on the blanket Chrome's link. A receiver without the feature applies `"*"` as `null` and counts it
-  in `refused` (it is no valid name), so the scope has no list and fails closed. The repo profiles (below) add one more
-  shape, for a receiver with the feature `repo_scopes`.
+  remote scope's, or one in an object of another shape) counts 1 in `refused` and applies as `null`, except in the repo
+  shape (the repo profiles, below). The receiver does not know which profile it runs in, so a `"*"` of the blanket shape
+  or of the repo shape applies also in a receiver of the shared profile: only the sender keeps it out. From stage 3 the
+  service sends the blanket shape only to such a receiver, and only on the blanket Chrome's link, and the repo shape
+  only on a repo profile's link or a travel's link (the repo profiles, below). A receiver without the feature applies
+  `"*"` as `null` and counts it in `refused` (it is no valid name), so the scope has no list and fails closed. The repo
+  profiles (below) add one more shape, for a receiver with the feature `repo_scopes`, and with the feature
+  `travel_scopes` a remote scope's `"*"` in that shape.
 - The public host class. A host is of the class when it is a name of two labels or more, each label of `[a-z0-9_-]`
   (lowercase, punycode and with no trailing dot, as C5 writes an entry), whose last label holds a letter or `_`, and it
   is none of these: an IP literal (IPv4 in each form that Chrome's URL parser takes, such as `0x7f.1` or `2130706433`,
@@ -690,30 +697,93 @@ files. The receiver needs no change for the Mac.
 **The repo profiles (the receiver 0.3.20).** The design is agent-browser
 `docs/superpowers/specs/2026-12-04-per-repo-profiles-design.md`, sections 4.3 and 11 (11.9, O6), and agent-browser
 `docs/contracts/C11.md`, the repo profiles, "The receiver's part". Each repo has an agent Chrome of its own (its
-profile), with its own receiver and its own native link, and a local scope there opens any host of the public host
-class (the blanket profile, above). The receiver keeps each tab's scope (C10, each tab's scope), so each session of the
-repo stays a scope of its own, each with `"*"`. From stage 3 only agent-browser's service sends this shape, and only on
-a repo profile's link; the daemon never sends it.
+profile), with its own receiver and its own native link. A travel's Chrome is one more Chrome of that kind: the Chrome
+that a travel starts on the serving box, in repo mode on a folder of its own, never one of that box's repo profiles
+(agent-browser `docs/superpowers/specs/2026-12-08-mac-profiles-and-travel-design.md`, section 6.8). A travel's link is
+its native link. A local scope there opens any host of the public host class (the blanket profile, above), and with the
+feature `travel_scopes` so does a remote scope. The receiver keeps each tab's scope (C10, each tab's scope), so each
+session of the repo stays a scope of its own, each with `"*"`. From stage 3 only agent-browser's service sends this
+shape, and only on a repo profile's link or a travel's link; the daemon never sends it.
 
 - The feature. A receiver with this part has the feature `"repo_scopes"` in its hello's `features`. The hello line
   above and `test/vectors/hello.json` hold it. A receiver without it applies each `"*"` of the repo shape as `null` and
   counts it in `refused`, so the scopes fail closed.
+- The feature `travel_scopes`. A receiver whose repo shape also takes a remote scope with `"*"` (below) has the feature
+  `"travel_scopes"` in its hello's `features`. The hello line above and `test/vectors/hello.json` hold it. A receiver
+  without it gives an object that holds a remote scope no repo shape, so each `"*"` of that object counts 1 in `refused`
+  and applies as `null` (it fails closed). From stage 3 agent-browser's service sends the repo shape with remote scopes
+  on a travel's link (above) only to a receiver with the feature.
 - The repo shape. Only a receiver whose hello has the feature `repo_scopes` takes it: a `set_scopes` with `lists` an
-  empty object, `default` `null`, `operator` `"*"`, one local scope or more, each with `"*"`, and a good `exclude`
-  (the blanket profile, above). Each scope of the object is a local scope with `"*"` (the receiver's call, the
-  smallest rule that C11 allows): an object that also holds a remote scope, a scope with `null` or a list name, or a
-  name that matches neither of C11's patterns has no repo shape. The receiver applies C4's rule of `"*"` to each of
-  those scopes (the public host class minus `exclude`), with no count in `refused`, and its check of a content
-  setting's host takes a host of the class (C10, `contentDetails`). The marked tabs have the `operator` value `"*"`
-  (rule 8), as before.
+  empty object, `default` `null`, `operator` `"*"`, one scope or more, each with `"*"`, and a good `exclude` (the
+  blanket profile, above). Each scope of the object is a local scope with `"*"` (the receiver's call, the smallest rule
+  that C11 allows) or, with the feature `travel_scopes`, a remote scope with `"*"` (a travel's link: agent-browser
+  `docs/superpowers/specs/2026-12-08-mac-profiles-and-travel-design.md`, sections 6.2 and 6.8). An object that holds a
+  scope with `null` or a list name, or a name that matches neither of C11's patterns, has no repo shape; without the
+  feature, neither has an object that also holds a remote scope. The receiver applies C4's rule of `"*"` to each of
+  those scopes (the public host class minus `exclude`), with no count in `refused`, and its check of a content setting's
+  host takes a host of the class (C10, `contentDetails`). The marked tabs have the `operator` value `"*"` (rule 8), as
+  before.
 - Every other `"*"` stays as C4 says: outside the blanket shape and the repo shape, it counts 1 in `refused` and applies
-  as `null`, for example a remote scope's `"*"`, or a `"*"` in an object with a list, with a `default` that is not
-  `null`, or with a bad `exclude`. The blanket shape stays as the blanket profile says.
+  as `null`, for example a remote scope's `"*"` in a blanket-shaped object, or a `"*"` in an object with a list, with a
+  `default` that is not `null`, or with a bad `exclude`. The blanket shape stays as the blanket profile says.
 - C5's public rules hold for each `"*"` scope: two allow rules of its own, and one block rule 91 for the tabs of all of
   them and the other tabs that C5 names.
-- The shared vectors: `test/vectors/scopes.json` holds a repo-shaped object, three objects that fail closed (one more
-  scope with `null`, a remote scope's `"*"`, no `exclude`), and the sweep of one of two `"*"` scopes, and
-  `test/vectors/hello.json` the feature.
+- The shared vectors: `test/vectors/scopes.json` holds a repo-shaped object, two with remote scopes (one beside a local
+  scope, one of remote scopes only: each marked `"feature":"travel_scopes"`, as each case that needs the feature), four
+  objects that fail closed (one more scope with `null`, a remote scope with a list name, a remote scope with `null`, no
+  `exclude`), and the sweep of one of two `"*"` scopes, and `test/vectors/hello.json` the features.
+
+**The storage export (`export_storage`).** The design is agent-browser
+`docs/superpowers/specs/2026-12-08-mac-profiles-and-travel-design.md`, sections 6.2, 6.3 and 8: a repo's browser state
+travels from one box's agent Chrome to another box's, and back. The cookies leave through CDP (`Storage.getCookies`, no
+receiver change). The site storage of one origin leaves through this request of channel `main`, and an `import` (above,
+and C6) puts it in at the other end. Its only caller is agent-browser's service, from stage 3, on a box whose switch is
+on (the far side of the native link: above); agentwatch's daemon never sends it (its old path sends only `ping`,
+`set_scopes` and `import`).
+
+- The feature. A receiver with this part has the feature `"export_storage"` in its hello's `features`. The hello line
+  above and `test/vectors/hello.json` hold it. The caller sends `export_storage` only to such a receiver; a receiver
+  without it answers `unknown op`.
+- The request: `{"t":"req","id":"<id>","op":"export_storage","origin":"<origin>","max_bytes":<bytes>}`. `origin` is an
+  `http:` or `https:` origin exactly as the URL parser writes it (the parse's `origin` equals the string: lowercase,
+  punycode, no default port, and no user, path, query or fragment), and its host is a normalized entry of C5 (C5's
+  rules give the host itself: no IP address, no host of one label such as `localhost`, no trailing dot), as an
+  import's `domain` is (C2). `max_bytes` is a whole number from 1 to
+  `MAX_EXPORT_BYTES = 8388608` (8 MiB, the design's limit for one origin). The receiver checks both fields before
+  any Chrome call, else `bad request`; the error holds no field of the request.
+- The answer: `{"origin":"<origin>","storage":<C2 storage>,"skipped":["<database name>"]}`, or, when the origin's
+  storage passes `max_bytes`,
+  `{"origin":"<origin>","tooLarge":{"stage":"<estimate or read>","bytes":<bytes>,"largest":<part or null>}}`. Both are
+  the shapes of the sender's page reader (`readPageState`, `shared/read-page.js`): stage `estimate` when the origin's
+  IndexedDB on disk is more than 16 times `max_bytes` (nothing is read; when Chrome's estimate gives no
+  `usageDetails`, the reader takes the origin's total usage in its place), stage `read` when the read passed
+  `max_bytes` or the answer's res passes the line limit (the size, below), and `largest` the largest database read so
+  far (`{"kind":"database","name":"<name>","bytes":<bytes>}`) or `null`. `storage` holds `localStorage` and IndexedDB
+  only, in C2's shape with its four fields: `session` is always `{}` and `caches` always `[]` (the design's 6.2: never
+  sessionStorage, never Cache Storage), so an `import` takes it as it is. `skipped` names the databases that could not
+  be opened or read. The page's key order stays.
+- How the receiver reads: C6's export (C6, the export): the restore page in reverse, in the first tab of a new window
+  of the default context that is not focused. Before the read it checks that the tab shows the restore page (C6
+  step 3's check). The tab closes after the read, also after a failure. On a Chrome with no other tab of the default
+  context (for example one with no other normal window), the export's window stays open, not focused, with an
+  `about:blank` tab (C10's window rule); from stage 3, the service stops a Chrome that it started only for the
+  export. A failure answers the step's name: `open tab`, `rules`, `attach`, `fetch enable`, `restore page` (also a
+  page that fails the check or does not show `origin`), `codec`, `read storage`, `detach`, `close tab` or
+  `end rules`.
+- One restore tab at a time. An export and an import never run at once in one receiver: channel `main` runs one
+  request at a time (above), and the two share one queue, so an `import` or an `export_storage` that comes while
+  the other still runs (for example after the link's `timeout`) waits until it ended. A request of the act, of the
+  fetch window or `set_scopes` waits behind an export that runs, as behind an import.
+- The wait: from stage 3, agent-browser's service waits 120 s for `export_storage` (above), as the daemon waits for
+  `import`. The link answers `timeout` at 115 s, and the export ends before 112 s, with the import's budget (C6, step
+  5).
+- The size. The answer is one res of channel `main`, so `MAX_TO_DAEMON` holds for it (above). With `max_bytes` near
+  8 MiB, the answer's other fields can take the res of a storage within `max_bytes` above the line. The receiver
+  then answers `{"origin":"<origin>","tooLarge":{"stage":"read","bytes":<the res's UTF-8 bytes>,"largest":null}}` in
+  its place, so an export never answers `too large`.
+- The values go only in the answer, as an import's go only in its request: no log line, error or name of the receiver
+  holds a stored value or a field of the request.
+- The shared vector: `test/vectors/hello.json` (the feature).
 
 ### C5. The allowlist and the block
 
@@ -1595,7 +1665,7 @@ a repo profile's link; the daemon never sends it.
   restored that page from the cache (no request) in 3 of 3 runs, and the guard sent the tab to
   `about:blank` with one `blocked` (the removed host, the scope, `from` the page that the tab left).
 
-### C6. The restore page (the receiver's import)
+### C6. The restore page (the receiver's import and its storage export)
 
 1. Close every tab of the default context whose origin equals `origin` (a `blob:` page by its inner
    origin, as in C5's closing rule; they hold the state being replaced, and a page of the origin could
@@ -1670,6 +1740,37 @@ only after the rules are gone, so two imports never share rules 6 and 7; the 4 s
 (100 s, plus 4 s, plus two cleanups of 4 s each: 112 s, below 115 s). Until the rules go, C5's guard
 judges the tab by `domain`. The restore tab is in no scope; after the import its page stays while a
 list covers it (C5's closing rule), and it cannot navigate further or load new frames.
+
+**The export (C4, `export_storage`).** The storage export runs steps 2 to 5 in reverse for one `origin`, with no
+step 1: it closes no tab of the origin and changes no cookie.
+
+1. The tab: always the first tab of `windows.create({url: "about:blank", focused: false})` in the default context,
+   never a tab of an open window (the design's 6.3: a window with `focused: false`), so no window of a session or of
+   the operator gets a new active tab. A tab that Chrome opens in an incognito window fails the step ("open tab")
+   and closes, and so does a window that comes after the step's deadline. Then the import's rules (below) with the
+   origin's host as `domain`, `debugger.attach`, `Network.enable`, `Network.setBypassServiceWorker`, `Fetch.enable`
+   with `R`, `tabs.update` and the fulfil of `R`, as in step 2: no request reaches the site, and its service worker
+   does not answer.
+2. After `webNavigation.onCompleted` for `R`: `executeScript({func: isRestorePage, args: [R]})`, step 3's check of
+   `replacePageState` (title "agentwatch", no script elements, `location.href === R`): a page that fails it (for
+   example a site's service worker that answered `R`) fails "restore page", and nothing is read. Then
+   `executeScript({files: ["lib/codec.js"]})`, then
+   `executeScript({func: readPageState, args: [max_bytes, origin, {"caches": false, "session": false}]})` (the
+   sender's reader, `shared/read-page.js`; one JSON string, so the page's key order stays). It reads `localStorage`
+   and every IndexedDB database of the origin, never sessionStorage or Cache Storage, and it stops at `max_bytes`
+   (`tooLarge`). A page that does not show `origin` fails "restore page".
+3. `Fetch.disable`, `debugger.detach`, then the receiver's close of the tab (in the removal queue, with C10's window
+   rule: when no other tab of the default context stays, an `about:blank` tab keeps the window open), then the end of
+   the import's rules: first the tab, then the rules. A close that does not end with the tab closed fails "close
+   tab".
+4. Any step that fails: detach, close the tab, end the rules, and answer `ok: false` with the step's name, as in
+   step 5. The deadlines are step 5's: 20 s for each step, 60 s for "read storage", 100 s for the whole export, and
+   at most 4 s for each cleanup call. One import or export at a time; a second waits (C4, the storage export).
+
+Each rule of C5 and C10 for the restore tab of a running import holds for the export's tab too: the flag around its
+`windows.create`, no attach and no detach of the bridge (C10), no sweep and no closing rule (C5), and C5's guard
+judges it by the origin's host. Its commit of `R` joins C5's record of the worker removal, as the restore page of an
+import does.
 
 ### C9. The two gateway routes, as the sender sees them
 

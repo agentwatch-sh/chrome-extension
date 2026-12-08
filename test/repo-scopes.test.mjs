@@ -1,6 +1,7 @@
 // The repo profiles in the receiver (C4, "The repo profiles"; agent-browser's C11, the receiver's part): the hello's
-// feature repo_scopes, a repo-shaped set_scopes whose local scopes each have "*", the content setting's host check,
-// C5's public rules for several "*" scopes (one block rule 91, two allow rules for each scope) and the sweep of one.
+// features repo_scopes and travel_scopes, a repo-shaped set_scopes whose scopes each have "*" (local scopes, and with
+// travel_scopes remote ones, on a travel's link), the content setting's host check, C5's public rules for several "*"
+// scopes (one block rule 91, two allow rules for each scope) and the sweep of one.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -58,7 +59,6 @@ test("a repo-shaped set_scopes (no list, no default, the operator's \"*\", local
 
 test("every other \"*\" stays as C4 says: in a mixed object each \"*\" counts 1 in refused and applies as null", () => {
   const cases = [
-    ["a remote scope", repo(["md-lead"], { scopes: { "md-lead": "*", "linux/web-1": "*" } }), 2],
     ["a local scope with null", repo([], { scopes: { "md-lead": "*", "md-ended": null } }), 1],
     ["a local scope with a list name", repo([], { scopes: { "md-lead": "*", "md-x": "md" } }), 1],
     ["a name that is no scope", repo([], { scopes: { "md-lead": "*", "a//b": "*" } }), 2],
@@ -291,4 +291,90 @@ test("a rule update past Chrome's regex limit fails closed: the allow rules and 
   assert.equal(t.ok, false);
   assert.deepEqual(ids(s), [91]);
   assert.deepEqual(rule(s, 91).condition.tabIds.toSorted((a, b) => a - b), [77, ...tabIds]);
+});
+
+// The feature travel_scopes (C4, the repo profiles; agent-browser docs/contracts/C12.md, the travel): a travel's link
+// sends the repo shape with remote scopes (<box>/<session>, C11's remote pattern), each with "*".
+test("the hello names the feature travel_scopes, as hello.json does", () => {
+  assert.ok(FEATURES.includes("travel_scopes"), "FEATURES has travel_scopes");
+  assert.ok(H.hello.features.includes("travel_scopes"));
+  assert.deepEqual([...FEATURES], H.hello.features);
+});
+
+test("with travel_scopes the repo shape also takes a remote scope with \"*\": alone, several, or beside local scopes; each gets the public class minus exclude", () => {
+  for (const names of [["linux/web-1"], ["linux/web-1", "mac.x_1/S-2"], ["md-lead", "linux/web-1"], ["linux", "linux/web-1"]]) {
+    const set = scopes.parseScopes(repo(names));
+    assert.equal(set.refused, 0, names.join());
+    assert.equal(set.repo, true, names.join());
+    for (const scope of names) {
+      assert.equal(set.listOf(scope), "*", scope);
+      assert.ok(scopes.isPublicList(set.entriesOf(scope)), scope);
+      assert.equal(scopes.listCovers(set.entriesOf(scope), "news.example.org"), true);
+      for (const host of ["127.0.0.1", "box.example.net", "a.box.example.net", "printer.local"]) assert.equal(scopes.listCovers(set.entriesOf(scope), host), false, host);
+    }
+    assert.equal(set.listOf("linux/web-9"), null, "a remote scope that the object does not name has no list");
+  }
+  assert.ok(S.cases.some((c) => c.in.operator === "*" && c.refused === 0 && Object.keys(c.applies.scopes).some((k) => k.includes("/")) && Object.values(c.applies.scopes).every((l) => l === "*")),
+    "scopes.json has a repo-shaped object with a remote scope");
+});
+
+test("a remote scope keeps the rest of the repo shape: with a list name or null, beside a name of neither pattern, with a list, with no exclude or in a blanket shape, each \"*\" fails closed", () => {
+  const cases = [
+    ["a remote scope with a list name", repo([], { scopes: { "linux/web-1": "*", "linux/web-2": "md" } }), 1],
+    ["a remote scope with null", repo([], { scopes: { "linux/web-1": "*", "linux/web-2": null } }), 1],
+    ["a local scope with null beside a remote one", repo([], { scopes: { "linux/web-1": "*", "md-ended": null } }), 1],
+    ["a name of neither pattern", repo([], { scopes: { "linux/web-1": "*", "a/b/c": "*" } }), 2],
+    ["a box part only", repo([], { scopes: { "linux/web-1": "*", "linux/": "*" } }), 2],
+    ["a list", repo(["linux/web-1"], { lists: { md: ["a.example"] } }), 1],
+    ["no exclude", (({ exclude: _, ...m }) => m)(repo(["linux/web-1"])), 1],
+    ["the operator null", repo(["linux/web-1"], { operator: null }), 1],
+    ["a default", repo(["linux/web-1"], { default: "md" }), 1],
+    ["the operator a list name", repo(["linux/web-1"], { operator: "md" }), 1],
+    ["a bad exclude", repo(["linux/web-1"], { exclude: ["box.example.net."] }), 1],
+    ["a blanket shape", { lists: {}, scopes: { "linux/web-1": "*" }, default: null, operator: null, exclude: BOX }, 1],
+  ];
+  for (const [why, msg, refused] of cases) {
+    const set = scopes.parseScopes(msg);
+    assert.equal(set.refused, refused, why);
+    assert.equal(set.repo, false, why);
+    for (const [scope, v] of Object.entries(msg.scopes)) if (v === "*") assert.equal(set.listOf(scope), null, `${why}: ${scope}`);
+  }
+  assert.ok(S.cases.some((c) => c.in.operator === "*" && Object.entries(c.in.scopes ?? {}).some(([k, v]) => k.includes("/") && v !== "*") && c.refused > 0),
+    "scopes.json has a repo shape whose remote scope has no \"*\", which fails closed");
+});
+
+test("C5's public rules for a travel's remote scope: its own two allow rules, and one rule 91 for the tabs of the local and the remote \"*\" scopes", async () => {
+  const s = await startReceiver({
+    tabs: [blank(7), blank(8), blank(9), blank(3)],
+    copy: { "tab:7": "md-lead", "tab:8": "linux/web-1", "tab:9": "linux/web-1" },
+  });
+  const res = await s.set(repo(["md-lead", "linux/web-1"]));
+  assert.deepEqual(res, { rules: 5, closed: 0, refused: 0 });
+  // The ids of the scope rules follow the map's order: each scope's pair is found by its tabs.
+  const pairOf = (tabIds) => {
+    const first = noFloor(s.f.sessionRules_).find((r) => r.id >= 100 && r.id % 2 === 0 && JSON.stringify(r.condition.tabIds) === JSON.stringify(tabIds));
+    assert.ok(first, "a pair for the tabs " + tabIds);
+    assert.deepEqual(noFloor(s.f.sessionRules_).filter((r) => r.id === first.id || r.id === first.id + 1), pair(first.id, tabIds));
+    return first.id;
+  };
+  const local = pairOf([7]);
+  const remote = pairOf([8, 9]);
+  assert.deepEqual([local, remote].sort(), [100, 102]);
+  assert.deepEqual(rule(s, 91).condition.tabIds.slice().sort(), [7, 8, 9]);
+  assert.deepEqual(rule(s, 91), block(rule(s, 91).condition.tabIds), "one rule 91, with the object's exclude");
+  assert.deepEqual(ids(s), [91, 100, 101, 102, 103]);
+  // A new tab of the remote scope joins its pair and rule 91.
+  const tab = await s.answer({ id: "c1", op: "tabs.create", args: [{ url: "about:blank" }, "linux/web-1"] });
+  assert.equal(tab.ok, true);
+  s.f.tabs_.push(blank(tab.data.id));
+  await flush();
+  assert.equal(pairOf([8, 9, tab.data.id]), remote);
+  assert.equal(pairOf([7]), local);
+  assert.deepEqual(rule(s, 91).condition.tabIds.slice().sort((a, b) => a - b), [7, 8, 9, tab.data.id]);
+  // A set_scopes that leaves the remote scope out sweeps its tabs, and its rules go.
+  const swept = await s.set(repo(["md-lead"]));
+  assert.deepEqual(swept, { rules: 3, closed: 3, refused: 0 });
+  await flush();
+  assert.deepEqual(noFloor(s.f.sessionRules_).filter((r) => r.id !== 91).map((r) => r.condition.tabIds), [[7], [7]]);
+  assert.deepEqual(rule(s, 91), block([7]));
 });

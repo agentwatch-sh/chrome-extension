@@ -15,6 +15,7 @@
 // The answer comes after all of them: {rules, closed, refused}, or the
 // first failure after the tabs closed. After it, the removal at a marked
 // tab's leave checks its recorded origins against the new lists (workers.js).
+import { exportStorage } from "./exporter.js";
 import { importState } from "./importer.js";
 import { receiver } from "./receiver.js";
 import { REMOVAL_WAIT_MS } from "./removals.js";
@@ -48,6 +49,8 @@ export function mainOps(chrome) {
       throw new Error(SET_ALLOWLIST_GONE);
     },
     import: (req) => importState(chrome, req.state),
+    // The storage export (C4; exporter.js).
+    export_storage: (req) => exportStorage(chrome, req),
     // The act of the stored sign-ins (C4, C5; act.js).
     act_rules: (req) => receiver(chrome).act.rules(req),
     act_cookies: (req) => receiver(chrome).act.cookies(req),

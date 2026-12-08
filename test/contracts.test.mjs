@@ -83,10 +83,11 @@ const excludeName = (e) => typeof e === "string" && e.length <= 253 && e.split("
 const goodExclude = (x) => x === undefined || (Array.isArray(x) && x.length <= 8 && x.join("").length <= 512 && x.every(excludeName));
 const blanketShape = (msg) => isObj(msg.lists) && Object.keys(msg.lists).length === 0 && msg.default === null && (msg.operator === undefined || msg.operator === null)
   && isObj(msg.scopes) && Object.keys(msg.scopes).length === 1 && goodExclude(msg.exclude);
-// The repo shape (C4, the repo profiles): the operator's "*", and one local scope or more, each with "*".
-const repoShape = (msg) => isObj(msg.lists) && Object.keys(msg.lists).length === 0 && msg.default === null && msg.operator === "*"
-  && isObj(msg.scopes) && Object.keys(msg.scopes).length > 0 && Object.entries(msg.scopes).every(([s, v]) => NAME.test(s) && v === "*") && Array.isArray(msg.exclude) && goodExclude(msg.exclude);
-function applySetScopes(msg) {
+// The repo shape (C4, the repo profiles): the operator's "*", and one scope or more, each with "*": a local scope, or with
+// the feature travel_scopes (travel false: a receiver or a relay without it) a remote one (a travel's link).
+const repoShape = (msg, travel = true) => isObj(msg.lists) && Object.keys(msg.lists).length === 0 && msg.default === null && msg.operator === "*"
+  && isObj(msg.scopes) && Object.keys(msg.scopes).length > 0 && Object.entries(msg.scopes).every(([s, v]) => (travel ? anyScope(s) : NAME.test(s)) && v === "*") && Array.isArray(msg.exclude) && goodExclude(msg.exclude);
+function applySetScopes(msg, { travel = true } = {}) {
   let refused = 0;
   const lists = {};
   if (isObj(msg.lists)) {
@@ -104,7 +105,7 @@ function applySetScopes(msg) {
   if (isObj(msg.scopes)) {
     for (const [scope, v] of Object.entries(msg.scopes)) {
       if (!anyScope(scope)) refused += 1; // applies as absent
-      else if (v === "*" && NAME.test(scope) && (blanketShape(msg) || repoShape(msg))) scopes[scope] = "*"; // a local scope's "*": the public host class
+      else if (v === "*" && (repoShape(msg, travel) || (NAME.test(scope) && blanketShape(msg)))) scopes[scope] = "*"; // the public host class
       else if (!(v === null || validName(v))) {
         refused += 1;
         scopes[scope] = null; // no list, no fall-back to default
@@ -159,7 +160,7 @@ test("C4 states the set_scopes request and answer, and the receiver's hello with
   assert.ok(C4.includes("`" + JSON.stringify({ ...helloV.hello, version: "<manifest version>" }) + "`"), "C4 shows the hello");
   // The feature act: the act of the stored sign-ins (board ab-v16.97.3); the feature fetch: PageFetch's fetch window (board ab-v16.102);
   // the feature blanket: a local scope's "*" (board ab-4wh.2).
-  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes"]);
+  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes"]);
   assert.deepEqual(helloV.hello.channels, CHANNELS);
   assert.ok(C4.includes("`test/vectors/hello.json`") && C4.includes("`test/vectors/scopes.json`"), "C4 names the vectors");
 });
@@ -375,7 +376,18 @@ test("each set_scopes vector applies by C4's rules, with its count in refused", 
     assert.deepEqual(applied(a), v.applies, v.note);
     assert.equal(a.refused, v.refused, `${v.note}: refused`);
     for (const [scope, list] of Object.entries(v.listOf ?? {})) assert.equal(a.listOf(scope), list, `${v.note}: the list of ${scope}`);
+    // The feature travel_scopes: a case marked with it applies otherwise without it (each "*" fails closed); every other
+    // case applies the same with or without it, so a relay or a receiver without the feature can run it as it is.
+    assert.ok(!Object.hasOwn(v, "feature") || v.feature === "travel_scopes", `${v.note}: the only feature mark is travel_scopes`);
+    const without = applySetScopes(v.in, { travel: false });
+    if (v.feature === "travel_scopes") {
+      assert.notDeepEqual(applied(without), v.applies, `${v.note}: it needs the feature`);
+      for (const [scope, val] of Object.entries(v.in.scopes)) if (val === "*") assert.equal(without.listOf(scope), null, `${v.note}: without the feature ${scope} fails closed`);
+    } else {
+      assert.deepEqual([applied(without), without.refused], [v.applies, v.refused], `${v.note}: the same without the feature`);
+    }
   }
+  assert.equal(vectors.filter((v) => v.feature === "travel_scopes").length, 2, "two cases need travel_scopes");
   // Each rule of C4 has a vector.
   const has = (f) => scopesV.cases.some(f);
   const lists = (v) => (isObj(v.in.lists) ? v.in.lists : {});
@@ -1999,7 +2011,7 @@ test("C4 states the act's three requests with their shapes, their checks in orde
     "The shared vector: `test/vectors/act.json`",
   ]) assert.ok(says(act, s), `C4 says: ${s}`);
   assert.ok(says(C4, "The act's caller waits 10 s for `act_rules`, `act_cookies` and `act_end`, and 10 s for `pay_cookies_copy` and `pay_merchant_block`."));
-  assert.ok(says(C4, "(`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the card payment's pay act requests, below, a local scope's `\"*\"` of the blanket profile, below, and the repo shape of the repo profiles, below)"));
+  assert.ok(says(C4, "(`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the card payment's pay act requests, below, a local scope's `\"*\"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, and a remote scope's `\"*\"` in the repo shape, below)"));
   for (const e of actV.errors.main) assert.ok(act.includes("`" + e + "`"), `C4 names the error ${e}`);
   assert.deepEqual(actV.features, helloV.hello.features);
 });
@@ -2280,7 +2292,7 @@ test("C4 states PageFetch's fetch window: the feature fetch by membership, fetch
   ]) assert.ok(says(part, s), `C4 says: ${s}`);
   for (const e of fetchV.errors.main) assert.ok(part.includes("`" + e + "`"), `C4 names the error ${e}`);
   assert.ok(says(C4, "The fetch's caller waits 10 s for `fetch_end`."));
-  assert.ok(says(C4, "and the request of PageFetch's fetch window (below): `fetch_end`."));
+  assert.ok(says(C4, "the request of PageFetch's fetch window (below): `fetch_end`; and the request of the storage export (below): `export_storage`."));
   assert.deepEqual(fetchV.features, helloV.hello.features);
   assert.ok(says(protocol, "A receiver without it answers `fetch_end` `unknown op` (channel `main`) and the mark `fetch` of `windows.create` `bad args`."));
 });
@@ -2362,7 +2374,7 @@ test("the secure card checkout's pay act: C4's two requests, the feature pay, an
     "the act's caller ends the act at that error.",
     "reads no store of the default context for the act (the one exception is `pay_cookies_copy`, below, which answers no value)",
   ]) assert.ok(says(C4, t), t);
-  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes"]'));
+  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes"]'));
   assert.ok(says(C5, "Rule 90, the card payment's merchant rule (the secure card checkout; C4, `pay_merchant_block`): session rule id 90, priority 4"));
   assert.ok(says(C5, "rule 90 also blocks the merchant's requests of a worker of the act's own context: a stated limit."));
 });
@@ -2382,13 +2394,15 @@ test("the blanket profile (board ab-4wh): C4's part states the feature blanket, 
     "The receiver there is the same package with the same ID, and it does not know which profile it runs in.",
     "From stage 3, on a box whose switch is on, only agent-browser's service sends the value of this part, and only on the blanket Chrome's link; the daemon never sends it.",
     "The receiver 0.3.16 (board ab-4wh.2) has this part, and C5 states its three rules (the public rules).",
-    "On the Mac (board ab-4wh.16) the blanket Chrome's receiver is the same package, loaded unpacked from a folder of its own: the operator loads it once into the blanket template, and each blanket folder starts with a copy of the template's preference files. The receiver needs no change for the Mac.",
+    "the blanket Chrome's receiver is the same package, loaded unpacked from a folder of its own: the operator loads it once into the blanket template, with 'Allow in Incognito', and each blanket folder starts with a copy of the template's preference files. That template serves each agent Chrome of a Mac: in repo mode each repo profile's folder and the profile `jobs` start with the same copy, so they load the same folder (agent-browser `docs/contracts/C12.md`, the repo profiles on the Mac). The receiver needs no change for the Mac.",
     "blanket Chrome, a second agent Chrome on a new folder, with its own receiver and its own native link",
     'A receiver with this part has the feature `"blanket"` in its hello\'s `features`. The hello line above and `test/vectors/hello.json` hold it.',
     'In `set_scopes` a value of `scopes` may be `"*"`, as `operator` may be: the scope may open any `http(s)` host of the public host class (below).',
     "Its tabs' main frames, frames and `<object>`/`<embed>` documents load a host of the class (C5, the public rules). Unlike a list's frame rule, which judges the top-level page, the frame rule of `\"*\"` judges the frame's own host: a page of the class loads no frame of a host outside the class, and a top-level document with no request (`about:blank`) loads a frame of a host of the class.",
     "Only a receiver whose hello has the feature `blanket` takes the value, and only for a local scope of a blanket-shaped `set_scopes`: `lists` an empty object, `default` `null`, `operator` `null` or absent, exactly one scope (the one with `\"*\"`), and a good `exclude` or none (below).",
-    "Any other `\"*\"` (a remote scope's, or one in an object of another shape) counts 1 in `refused` and applies as `null`, so a `\"*\"` that reaches a receiver of the shared profile by mistake fails closed.",
+    "Any other `\"*\"` (a remote scope's, or one in an object of another shape) counts 1 in `refused` and applies as `null`, except in the repo shape (the repo profiles, below).",
+    "The receiver does not know which profile it runs in, so a `\"*\"` of the blanket shape or of the repo shape applies also in a receiver of the shared profile: only the sender keeps it out.",
+    "From stage 3 the service sends the blanket shape only to such a receiver, and only on the blanket Chrome's link, and the repo shape only on a repo profile's link or a travel's link (the repo profiles, below).",
     "`exclude` (board ab-4wh, review I1). One more field of a blanket-shaped `set_scopes`: a list of the host names that the `\"*\"` scope may not open, each one with every name under it.",
     "At most 8 names, and at most 512 characters in all, so that the block rule of C5's public rules stays under Chrome's size limit of a `regexFilter`.",
     "An `exclude` that breaks a rule (it is not a list, or a name breaks a rule) makes the object's `\"*\"` count 1 in `refused` and apply as `null` (fail closed). An object with no `\"*\"` ignores `exclude`.",
@@ -2399,8 +2413,8 @@ test("the blanket profile (board ab-4wh): C4's part states the feature blanket, 
     'The shared vectors: `test/vectors/scopes.json` holds objects with `"*"` (also a remote scope\'s) and a sweep with `"*"`, and `test/vectors/hello.json` the feature.',
   ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
   // The receiver 0.3.16 (board ab-4wh.2): the hello line and its vector hold the feature; the old texts of T1 are gone.
-  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes"]') && says(C4, 'a local scope\'s `"*"` of the blanket profile, below, and the repo shape of the repo profiles, below);'));
-  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes"]);
+  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes"]') && says(C4, 'a local scope\'s `"*"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, and a remote scope\'s `"*"` in the repo shape, below);'));
+  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes"]);
   for (const old of ["get it with the receiver 0.3.16 (board ab-4wh.2)", "and C5 gets its rule with that build", "as a list's frame rule loads them", "board ab-4wh.2 adds the objects with"]) assert.ok(!says(C4, old), `the old text is gone: ${old}`);
   // C5 states the public rules with the code's values.
   for (const t of [
@@ -2435,17 +2449,27 @@ test("the repo profiles: C4's part states the feature repo_scopes, the repo shap
   assert.ok(at > flat(C4).indexOf("**The blanket profile ("), "C4 has the part, after the blanket profile");
   const part = flat(C4).slice(at);
   for (const s of [
-    "From stage 3 only agent-browser's service sends this shape, and only on a repo profile's link; the daemon never sends it.",
+    "From stage 3 only agent-browser's service sends this shape, and only on a repo profile's link or a travel's link; the daemon never sends it.",
+    "A travel's Chrome is one more Chrome of that kind: the Chrome that a travel starts on the serving box, in repo mode on a folder of its own, never one of that box's repo profiles (agent-browser `docs/superpowers/specs/2026-12-08-mac-profiles-and-travel-design.md`, section 6.8). A travel's link is its native link.",
+    "A local scope there opens any host of the public host class (the blanket profile, above), and with the feature `travel_scopes` so does a remote scope.",
+    "From stage 3 agent-browser's service sends the repo shape with remote scopes on a travel's link (above) only to a receiver with the feature.",
     'A receiver with this part has the feature `"repo_scopes"` in its hello\'s `features`. The hello line above and `test/vectors/hello.json` hold it.',
-    'Only a receiver whose hello has the feature `repo_scopes` takes it: a `set_scopes` with `lists` an empty object, `default` `null`, `operator` `"*"`, one local scope or more, each with `"*"`, and a good `exclude` (the blanket profile, above).',
-    'Each scope of the object is a local scope with `"*"` (the receiver\'s call, the smallest rule that C11 allows): an object that also holds a remote scope, a scope with `null` or a list name, or a name that matches neither of C11\'s patterns has no repo shape.',
+    'Only a receiver whose hello has the feature `repo_scopes` takes it: a `set_scopes` with `lists` an empty object, `default` `null`, `operator` `"*"`, one scope or more, each with `"*"`, and a good `exclude` (the blanket profile, above).',
+    'Each scope of the object is a local scope with `"*"` (the receiver\'s call, the smallest rule that C11 allows) or, with the feature `travel_scopes`, a remote scope with `"*"` (a travel\'s link: agent-browser `docs/superpowers/specs/2026-12-08-mac-profiles-and-travel-design.md`, sections 6.2 and 6.8). An object that holds a scope with `null` or a list name, or a name that matches neither of C11\'s patterns, has no repo shape; without the feature, neither has an object that also holds a remote scope.',
+    'The feature `travel_scopes`. A receiver whose repo shape also takes a remote scope with `"*"` (below) has the feature `"travel_scopes"` in its hello\'s `features`. The hello line above and `test/vectors/hello.json` hold it.',
+    'A receiver without it gives an object that holds a remote scope no repo shape, so each `"*"` of that object counts 1 in `refused` and applies as `null` (it fails closed).',
+    'for example a remote scope\'s `"*"` in a blanket-shaped object, or a `"*"` in an object with a list',
     'The receiver applies C4\'s rule of `"*"` to each of those scopes (the public host class minus `exclude`), with no count in `refused`, and its check of a content setting\'s host takes a host of the class (C10, `contentDetails`).',
     'Every other `"*"` stays as C4 says: outside the blanket shape and the repo shape, it counts 1 in `refused` and applies as `null`',
     "The blanket shape stays as the blanket profile says.",
     'C5\'s public rules hold for each `"*"` scope: two allow rules of its own, and one block rule 91 for the tabs of all of them and the other tabs that C5 names.',
-    'The shared vectors: `test/vectors/scopes.json` holds a repo-shaped object, three objects that fail closed (one more scope with `null`, a remote scope\'s `"*"`, no `exclude`), and the sweep of one of two `"*"` scopes, and `test/vectors/hello.json` the feature.',
+    'The shared vectors: `test/vectors/scopes.json` holds a repo-shaped object, two with remote scopes (one beside a local scope, one of remote scopes only: each marked `"feature":"travel_scopes"`, as each case that needs the feature), four objects that fail closed (one more scope with `null`, a remote scope with a list name, a remote scope with `null`, no `exclude`), and the sweep of one of two `"*"` scopes, and `test/vectors/hello.json` the features.',
   ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
-  assert.ok(says(C4, "The repo profiles (below) add one more shape, for a receiver with the feature `repo_scopes`."));
+  assert.ok(says(C4, "The repo profiles (below) add one more shape, for a receiver with the feature `repo_scopes`, and with the feature `travel_scopes` a remote scope's `\"*\"` in that shape."));
+  for (const old of ["an object that also holds a remote scope, a scope with `null` or a list name", "one local scope or more, each with `\"*\"`", "a remote scope's `\"*\"`, no `exclude`",
+    "by mistake fails closed", "sends a travel's link the repo shape", "`docs/contracts/C12.md`, the travel"]) {
+    assert.ok(!says(C4, old), `the old words of the repo shape are gone: ${old}`);
+  }
   for (const t of [
     'Rule 91 is one rule, also when several scopes have `"*"` (a repo-shaped `set_scopes`: C4, the repo profiles): its pattern comes only from the object\'s `exclude`, which is one for each `set_scopes`. It comes with the first tab of a `"*"` scope and goes at the first rule update that leaves it no tab.',
     'Each `"*"` scope keeps its own two allow rules, with its own ids of the scope rules.',
@@ -2474,5 +2498,59 @@ test("the repo profiles: C4's part states the feature repo_scopes, the repo shap
   }
   assert.ok(!says(read("README.md"), "A popup's hold keeps every request of every type"), "the README's words of the wide hold are gone");
   const raw = C4.slice(C4.indexOf(heading));
+  assert.ok(raw.split("\n").every((l) => (l.match(/`/g) ?? []).length % 2 === 0), "no code span over a line break");
+});
+
+// The storage export (agent-browser's per-repo profiles design, parts 2 and 3, sections 6.2, 6.3 and 8): C4's part states
+// the request, its checks, the answer, the feature, the wait, the queue and the size; C6 states the restore page in reverse.
+test("the storage export: C4's part states export_storage, its checks, its answer, the feature, the wait, the queue and the size; C6 states the export, with the code's values", async () => {
+  const { MAX_EXPORT_BYTES, PAGE_OPTIONS, BAD_REQUEST } = await import("../agent/exporter.js");
+  const { FEATURES } = await import("../agent/link.js");
+  const heading = "**The storage export (`export_storage`).**";
+  const at = flat(C4).indexOf(heading);
+  assert.ok(at > flat(C4).indexOf("**The repo profiles ("), "C4 has the part, after the repo profiles");
+  const part = flat(C4).slice(at);
+  for (const s of [
+    "The design is agent-browser `docs/superpowers/specs/2026-12-08-mac-profiles-and-travel-design.md`, sections 6.2, 6.3 and 8",
+    "The cookies leave through CDP (`Storage.getCookies`, no receiver change).",
+    'A receiver with this part has the feature `"export_storage"` in its hello\'s `features`. The hello line above and `test/vectors/hello.json` hold it.',
+    '`{"t":"req","id":"<id>","op":"export_storage","origin":"<origin>","max_bytes":<bytes>}`',
+    "`origin` is an `http:` or `https:` origin exactly as the URL parser writes it (the parse's `origin` equals the string: lowercase, punycode, no default port, and no user, path, query or fragment), and its host is a normalized entry of C5 (C5's rules give the host itself: no IP address, no host of one label such as `localhost`, no trailing dot), as an import's `domain` is (C2).",
+    "(nothing is read; when Chrome's estimate gives no `usageDetails`, the reader takes the origin's total usage in its place)",
+    `\`max_bytes\` is a whole number from 1 to \`MAX_EXPORT_BYTES = ${MAX_EXPORT_BYTES}\` (8 MiB, the design's limit for one origin).`,
+    `The receiver checks both fields before any Chrome call, else \`${BAD_REQUEST}\`; the error holds no field of the request.`,
+    '`{"origin":"<origin>","storage":<C2 storage>,"skipped":["<database name>"]}`',
+    '`{"origin":"<origin>","tooLarge":{"stage":"<estimate or read>","bytes":<bytes>,"largest":<part or null>}}`',
+    "`storage` holds `localStorage` and IndexedDB only, in C2's shape with its four fields: `session` is always `{}` and `caches` always `[]` (the design's 6.2: never sessionStorage, never Cache Storage), so an `import` takes it as it is.",
+    "in the first tab of a new window of the default context that is not focused. Before the read it checks that the tab shows the restore page (C6 step 3's check). The tab closes after the read, also after a failure.",
+    "On a Chrome with no other tab of the default context (for example one with no other normal window), the export's window stays open, not focused, with an `about:blank` tab (C10's window rule); from stage 3, the service stops a Chrome that it started only for the export.",
+    "An export and an import never run at once in one receiver: channel `main` runs one request at a time (above), and the two share one queue",
+    "The wait: from stage 3, agent-browser's service waits 120 s for `export_storage` (above), as the daemon waits for `import`. The link answers `timeout` at 115 s, and the export ends before 112 s, with the import's budget (C6, step 5).",
+    "Its only caller is agent-browser's service, from stage 3, on a box whose switch is on (the far side of the native link: above); agentwatch's daemon never sends it (its old path sends only `ping`, `set_scopes` and `import`).",
+    'The receiver then answers `{"origin":"<origin>","tooLarge":{"stage":"read","bytes":<the res\'s UTF-8 bytes>,"largest":null}}` in its place, so an export never answers `too large`.',
+    "no log line, error or name of the receiver holds a stored value or a field of the request.",
+  ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
+  for (const e of ["open tab", "rules", "attach", "fetch enable", "restore page", "codec", "read storage", "detach", "close tab", "end rules"]) {
+    assert.ok(part.includes("`" + e + "`"), `C4 names the error ${e}`);
+  }
+  assert.ok(says(C4, "The daemon waits 10 s for `ping` and `set_scopes`, 120 s for `import`; from stage 3, agent-browser's service waits 120 s for `export_storage` (the storage export, below)."));
+  assert.ok(!says(part, "can give `too large`"), "the old words of the size are gone");
+  assert.ok(FEATURES.includes("export_storage") && helloV.hello.features.includes("export_storage"));
+  assert.deepEqual([...FEATURES], helloV.hello.features);
+  assert.deepEqual(PAGE_OPTIONS, { caches: false, session: false });
+  const c6 = section("C6");
+  assert.ok(c6.startsWith("\n### C6. The restore page (the receiver's import and its storage export)\n"));
+  for (const s of [
+    "**The export (C4, `export_storage`).** The storage export runs steps 2 to 5 in reverse for one `origin`, with no step 1: it closes no tab of the origin and changes no cookie.",
+    'always the first tab of `windows.create({url: "about:blank", focused: false})` in the default context, never a tab of an open window',
+    "Then the import's rules (below) with the origin's host as `domain`",
+    "After `webNavigation.onCompleted` for `R`: `executeScript({func: isRestorePage, args: [R]})`, step 3's check of `replacePageState` (title \"agentwatch\", no script elements, `location.href === R`): a page that fails it (for example a site's service worker that answered `R`) fails \"restore page\", and nothing is read.",
+    `\`executeScript({func: readPageState, args: [max_bytes, origin, ${JSON.stringify(PAGE_OPTIONS).replace(/,/g, ", ").replace(/:/g, ": ")}]})\``,
+    "never sessionStorage or Cache Storage, and it stops at `max_bytes` (`tooLarge`). A page that does not show `origin` fails \"restore page\".",
+    "then the end of the import's rules: first the tab, then the rules.",
+    "20 s for each step, 60 s for \"read storage\", 100 s for the whole export, and at most 4 s for each cleanup call.",
+    "Each rule of C5 and C10 for the restore tab of a running import holds for the export's tab too",
+  ]) assert.ok(says(c6, s), `C6 says: ${s.slice(0, 120)}`);
+  const raw = C4.slice(C4.indexOf(heading)) + c6.slice(c6.indexOf("**The export (C4"));
   assert.ok(raw.split("\n").every((l) => (l.match(/`/g) ?? []).length % 2 === 0), "no code span over a line break");
 });

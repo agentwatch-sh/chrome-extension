@@ -36,7 +36,7 @@ test("scripts/extension-id.mjs prints both IDs when it runs, also from a path wi
 
 test("operator manifest", () => {
   assert.equal(sender.manifest_version, 3);
-  assert.equal(sender.version, "0.2.1");
+  assert.equal(sender.version, "0.2.2");
   assert.equal(sender.name, "agentwatch \u2014 operator mode");
   assert.equal(sender.minimum_chrome_version, "132");
   assert.equal(typeof sender.description, "string");
@@ -55,7 +55,7 @@ test("operator manifest", () => {
     assert.equal(sender.action.default_icon[n], `icons/icon-${n}.png`);
     assert.ok(existsSync(new URL("../operator/" + sender.icons[n], import.meta.url)));
   }
-  for (const f of ["popup.html", "popup.js", "popup.css", "options.html", "options.js", "send.js", "read-page.js"]) {
+  for (const f of ["popup.html", "popup.js", "popup.css", "options.html", "options.js", "send.js", "lib/read-page.js"]) {
     assert.ok(existsSync(new URL("../operator/" + f, import.meta.url)), f);
   }
 });
@@ -82,7 +82,7 @@ test("the operator package has no control permission, no debugger and no inbound
 
 test("agent manifest", () => {
   assert.equal(receiver.manifest_version, 3);
-  assert.equal(receiver.version, "0.3.22");
+  assert.equal(receiver.version, "0.3.23");
   assert.equal(receiver.name, "agentwatch \u2014 agent mode (agent browser only)");
   // The frame rule's topDomains (C5 rule 4) needs Chrome 141; 145 is the safe minimum.
   assert.equal(receiver.minimum_chrome_version, "145");

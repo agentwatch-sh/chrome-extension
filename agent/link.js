@@ -11,11 +11,11 @@ const HOST_NAME = "sh.agentwatch.browser";
 // again, so the cap stays 10 s below that limit; each connectNative call
 // restarts the idle time.
 const MAX_DELAY_MS = 20000;
-// The daemon waits 10 s (ping, set_scopes) and 120 s (import); answer just before.
+// The daemon waits 10 s (ping, set_scopes) and 120 s (import, export_storage); answer just before.
 // A set_scopes that runs longer goes on (allowlist.js runs one at a time),
 // and the daemon sends its object again. The bridge sets the wait of each
 // bridge request itself (C10).
-const TIMEOUT_MS = { import: 115000 };
+const TIMEOUT_MS = { import: 115000, export_storage: 115000 };
 const DEFAULT_TIMEOUT_MS = 9000;
 // The native host drops a message while its daemon socket is down, and it says
 // {"t":"link","up":true} after each socket connect. So a notice (blocked) waits
@@ -32,9 +32,11 @@ const MAX_WAITING = 100;
 // "fetch" says that it has PageFetch's fetch window (the mark fetch of
 // windows.create, its rules and fetch_end), so the service fetches only with
 // it; "pay" says that it has the pay act's requests of the secure card
-// checkout (pay_cookies_copy and pay_merchant_block, C4). A reader tests each
-// feature for membership.
-export const FEATURES = Object.freeze(["scopes", "act", "fetch", "pay", "blanket", "repo_scopes"]);
+// checkout (pay_cookies_copy and pay_merchant_block, C4); "export_storage"
+// says that it has the storage export (C4); "travel_scopes" says that its
+// repo shape also takes a remote scope with "*" (C4, the repo profiles). A
+// reader tests each feature for membership.
+export const FEATURES = Object.freeze(["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes"]);
 
 // The daemon drops the link at a message over MAX_TO_DAEMON (wire.js). So a
 // bridge res over it goes in parts up to maxResult (C10), any other res over
