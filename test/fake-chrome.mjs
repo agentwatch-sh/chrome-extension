@@ -199,6 +199,7 @@ export function makeFakeChrome() {
       getPlatformInfo: rec("runtime.getPlatformInfo", async () => ({ os: "linux", arch: "x86-64" })),
       openOptionsPage: rec("runtime.openOptionsPage", async () => {}),
       onMessage: makeEvent(),
+      onStartup: makeEvent(),
     },
     declarativeNetRequest: {
       updateDynamicRules: rec("declarativeNetRequest.updateDynamicRules", async (d) => {
