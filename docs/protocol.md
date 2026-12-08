@@ -648,8 +648,10 @@ the same ID, and it does not know which profile it runs in. From stage 3, on a b
 agent-browser's service sends the value of this part, and only on the blanket Chrome's link; the daemon never sends it.
 The receiver 0.3.16 (board ab-4wh.2) has this part, and C5 states its three rules (the public rules). On the Mac (board
 ab-4wh.16) the blanket Chrome's receiver is the same package, loaded unpacked from a folder of its own: the operator
-loads it once into the blanket template, and each blanket folder starts with a copy of the template's preference
-files. The receiver needs no change for the Mac.
+loads it once into the blanket template, with 'Allow in Incognito', and each blanket folder starts with a copy of the
+template's preference files. That template serves each agent Chrome of a Mac: in repo mode each repo profile's folder
+and the profile `jobs` start with the same copy, so they load the same folder (agent-browser `docs/contracts/C12.md`,
+the repo profiles on the Mac). The receiver needs no change for the Mac.
 
 - The feature. A receiver with this part has the feature `"blanket"` in its hello's `features`. The hello line above
   and `test/vectors/hello.json` hold it.
