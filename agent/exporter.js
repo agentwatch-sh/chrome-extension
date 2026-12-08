@@ -8,21 +8,26 @@
 // The values go only into the answer: a failure rejects with the step's name
 // or "bad request", and no error, name or log line holds a value or a field
 // of the request.
+import { normalizeEntry } from "./lib/domains.js";
 import { readPageState } from "./lib/read-page.js";
 import { oneRestoreAtATime, restoreRun, PAGE_MS } from "./importer.js";
+import { jsonTooLarge } from "./wire.js";
 
 export const MAX_EXPORT_BYTES = 8 * 1024 * 1024;
 export const BAD_REQUEST = "bad request";
 // The design's 6.2: never Cache Storage, never sessionStorage.
 export const PAGE_OPTIONS = Object.freeze({ caches: false, session: false });
 
-// An http: or https: origin exactly as the URL parser writes it: no path,
-// query, fragment, user, default port or upper case.
+// An http: or https: origin exactly as the URL parser writes it, whose host
+// is a normalized entry of C5 (as an import's domain: importer.js), so an
+// import takes the export's origin.
 function validOrigin(origin) {
   if (typeof origin !== "string") return false;
   try {
     const u = new URL(origin);
-    return (u.protocol === "http:" || u.protocol === "https:") && u.origin === origin;
+    if ((u.protocol !== "http:" && u.protocol !== "https:") || u.origin !== origin) return false;
+    const entry = normalizeEntry(u.hostname);
+    return entry.ok && entry.entry === u.hostname;
   } catch {
     return false;
   }
@@ -36,8 +41,27 @@ function validRequest(req) {
 
 export function exportStorage(chrome, req, opts = {}) {
   if (!validRequest(req)) return Promise.reject(new Error(BAD_REQUEST));
-  const { origin, max_bytes: maxBytes } = req;
-  return oneRestoreAtATime(() => runExport(chrome, origin, maxBytes, opts));
+  const { id, origin, max_bytes: maxBytes } = req;
+  return oneRestoreAtATime(() => runExport(chrome, id, origin, maxBytes, opts));
+}
+
+// C6 step 3's check of replacePageState (page-state.js), injected before
+// the reader: a site's page or worker that answered the restore URL fails it.
+export function isRestorePage(expectedUrl) {
+  try {
+    return document.title === "agentwatch" && document.scripts.length === 0 && location.href === expectedUrl;
+  } catch {
+    return false;
+  }
+}
+
+// The res of channel main that carries the answer passes MAX_TO_DAEMON
+// (link.js would send the error "too large"): tooLarge in its place.
+function fitted(id, answer) {
+  const res = { t: "res", id, ok: true, data: answer };
+  if (!jsonTooLarge(res)) return answer;
+  const bytes = new TextEncoder().encode(JSON.stringify(res)).length;
+  return { origin: answer.origin, tooLarge: { stage: "read", bytes, largest: null } };
 }
 
 // The answer from the reader's one JSON string, or {other: true} when the
@@ -54,7 +78,7 @@ function answerOf(results, origin) {
   return { origin, storage, skipped };
 }
 
-async function runExport(chrome, origin, maxBytes, opts) {
+async function runExport(chrome, id, origin, maxBytes, opts) {
   const run = restoreRun(chrome, origin, opts);
   const { ctx, step } = run;
   // The import's rules and C5's guard take the origin's host as the domain.
@@ -66,6 +90,11 @@ async function runExport(chrome, origin, maxBytes, opts) {
     ctx.attached = true;
     await step("fetch enable", () => run.enableFetch(tabId));
     await step("restore page", () => run.loadPage(tabId));
+    const shown = await step("restore page", async () => {
+      const results = await chrome.scripting.executeScript({ target: { tabId }, func: isRestorePage, args: [run.restoreUrl] });
+      return Array.isArray(results) && results[0] ? results[0].result === true : false;
+    });
+    if (!shown) throw new Error("restore page");
     await step("codec", () => chrome.scripting.executeScript({ target: { tabId }, files: ["lib/codec.js"] }));
     const answer = await step(
       "read storage",
@@ -86,7 +115,7 @@ async function runExport(chrome, origin, maxBytes, opts) {
       ctx.closed = true;
     });
     await run.endRules();
-    return answer;
+    return fitted(id, answer);
   } catch (e) {
     await run.cleanup();
     throw e;

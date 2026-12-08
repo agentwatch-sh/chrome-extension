@@ -728,31 +728,40 @@ stage 3, on a box whose switch is on, agent-browser's service: above).
   without it answers `unknown op`.
 - The request: `{"t":"req","id":"<id>","op":"export_storage","origin":"<origin>","max_bytes":<bytes>}`. `origin` is an
   `http:` or `https:` origin exactly as the URL parser writes it (the parse's `origin` equals the string: lowercase,
-  punycode, no default port, and no user, path, query or fragment). `max_bytes` is a whole number from 1 to
+  punycode, no default port, and no user, path, query or fragment), and its host is a normalized entry of C5 (C5's
+  rules give the host itself: no IP address, no host of one label such as `localhost`, no trailing dot), as an
+  import's `domain` is (C2). `max_bytes` is a whole number from 1 to
   `MAX_EXPORT_BYTES = 8388608` (8 MiB, the design's limit for one origin). The receiver checks both fields before
   any Chrome call, else `bad request`; the error holds no field of the request.
 - The answer: `{"origin":"<origin>","storage":<C2 storage>,"skipped":["<database name>"]}`, or, when the origin's
   storage passes `max_bytes`,
   `{"origin":"<origin>","tooLarge":{"stage":"<estimate or read>","bytes":<bytes>,"largest":<part or null>}}`. Both are
   the shapes of the sender's page reader (`readPageState`, `shared/read-page.js`): stage `estimate` when the origin's
-  IndexedDB on disk is more than 16 times `max_bytes` (nothing is read), stage `read` when the read passed
-  `max_bytes`, and `largest` the largest database read so far (`{"kind":"database","name":"<name>","bytes":<bytes>}`)
-  or `null`. `storage` holds `localStorage` and IndexedDB only, in C2's shape with its four fields: `session` is
-  always `{}` and `caches` always `[]` (the design's 6.2: never sessionStorage, never Cache Storage), so an `import`
-  takes it as it is. `skipped` names the databases that could not be opened or read. The page's key order stays.
+  IndexedDB on disk is more than 16 times `max_bytes` (nothing is read; when Chrome's estimate gives no
+  `usageDetails`, the reader takes the origin's total usage in its place), stage `read` when the read passed
+  `max_bytes` or the answer's res passes the line limit (the size, below), and `largest` the largest database read so
+  far (`{"kind":"database","name":"<name>","bytes":<bytes>}`) or `null`. `storage` holds `localStorage` and IndexedDB
+  only, in C2's shape with its four fields: `session` is always `{}` and `caches` always `[]` (the design's 6.2: never
+  sessionStorage, never Cache Storage), so an `import` takes it as it is. `skipped` names the databases that could not
+  be opened or read. The page's key order stays.
 - How the receiver reads: C6's export (C6, the export): the restore page in reverse, in the first tab of a new window
-  of the default context that is not focused. The tab closes after the read, also after a failure. A failure
-  answers the step's name: `open tab`, `rules`, `attach`, `fetch enable`, `restore page` (also a page that does not
-  show `origin`), `codec`, `read storage`, `detach`, `close tab` or `end rules`.
+  of the default context that is not focused. Before the read it checks that the tab shows the restore page (C6
+  step 3's check). The tab closes after the read, also after a failure. On a Chrome with no other tab of the default
+  context (for example one with no other normal window), the export's window stays open, not focused, with an
+  `about:blank` tab (C10's window rule); from stage 3, the service stops a Chrome that it started only for the
+  export. A failure answers the step's name: `open tab`, `rules`, `attach`, `fetch enable`, `restore page` (also a
+  page that fails the check or does not show `origin`), `codec`, `read storage`, `detach`, `close tab` or
+  `end rules`.
 - One restore tab at a time. An export and an import never run at once in one receiver: channel `main` runs one
   request at a time (above), and the two share one queue, so an `import` or an `export_storage` that comes while
   the other still runs (for example after the link's `timeout`) waits until it ended. A request of the act, of the
   fetch window or `set_scopes` waits behind an export that runs, as behind an import.
 - The wait: the daemon waits 120 s for `export_storage` (above), as for `import`. The link answers `timeout` at
   115 s, and the export ends before 112 s, with the import's budget (C6, step 5).
-- The size. The answer is one res of channel `main`, so `MAX_TO_DAEMON` holds for it (above): an answer above it
-  goes as `too large`. With `max_bytes` near 8 MiB, an origin whose storage is just under `max_bytes` can give
-  `too large`, because the answer's other fields come on top.
+- The size. The answer is one res of channel `main`, so `MAX_TO_DAEMON` holds for it (above). With `max_bytes` near
+  8 MiB, the answer's other fields can take the res of a storage within `max_bytes` above the line. The receiver
+  then answers `{"origin":"<origin>","tooLarge":{"stage":"read","bytes":<the res's UTF-8 bytes>,"largest":null}}` in
+  its place, so an export never answers `too large`.
 - The values go only in the answer, as an import's go only in its request: no log line, error or name of the receiver
   holds a stored value or a field of the request.
 - The shared vector: `test/vectors/hello.json` (the feature).
@@ -1723,7 +1732,10 @@ step 1: it closes no tab of the origin and changes no cookie.
    origin's host as `domain`, `debugger.attach`, `Network.enable`, `Network.setBypassServiceWorker`, `Fetch.enable`
    with `R`, `tabs.update` and the fulfil of `R`, as in step 2: no request reaches the site, and its service worker
    does not answer.
-2. After `webNavigation.onCompleted` for `R`: `executeScript({files: ["lib/codec.js"]})`, then
+2. After `webNavigation.onCompleted` for `R`: `executeScript({func: isRestorePage, args: [R]})`, step 3's check of
+   `replacePageState` (title "agentwatch", no script elements, `location.href === R`): a page that fails it (for
+   example a site's service worker that answered `R`) fails "restore page", and nothing is read. Then
+   `executeScript({files: ["lib/codec.js"]})`, then
    `executeScript({func: readPageState, args: [max_bytes, origin, {"caches": false, "session": false}]})` (the
    sender's reader, `shared/read-page.js`; one JSON string, so the page's key order stays). It reads `localStorage`
    and every IndexedDB database of the origin, never sessionStorage or Cache Storage, and it stops at `max_bytes`

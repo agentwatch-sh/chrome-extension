@@ -2491,22 +2491,25 @@ test("the storage export: C4's part states export_storage, its checks, its answe
     "The cookies leave through CDP (`Storage.getCookies`, no receiver change).",
     'A receiver with this part has the feature `"export_storage"` in its hello\'s `features`. The hello line above and `test/vectors/hello.json` hold it.',
     '`{"t":"req","id":"<id>","op":"export_storage","origin":"<origin>","max_bytes":<bytes>}`',
-    "`origin` is an `http:` or `https:` origin exactly as the URL parser writes it (the parse's `origin` equals the string: lowercase, punycode, no default port, and no user, path, query or fragment).",
+    "`origin` is an `http:` or `https:` origin exactly as the URL parser writes it (the parse's `origin` equals the string: lowercase, punycode, no default port, and no user, path, query or fragment), and its host is a normalized entry of C5 (C5's rules give the host itself: no IP address, no host of one label such as `localhost`, no trailing dot), as an import's `domain` is (C2).",
+    "(nothing is read; when Chrome's estimate gives no `usageDetails`, the reader takes the origin's total usage in its place)",
     `\`max_bytes\` is a whole number from 1 to \`MAX_EXPORT_BYTES = ${MAX_EXPORT_BYTES}\` (8 MiB, the design's limit for one origin).`,
     `The receiver checks both fields before any Chrome call, else \`${BAD_REQUEST}\`; the error holds no field of the request.`,
     '`{"origin":"<origin>","storage":<C2 storage>,"skipped":["<database name>"]}`',
     '`{"origin":"<origin>","tooLarge":{"stage":"<estimate or read>","bytes":<bytes>,"largest":<part or null>}}`',
     "`storage` holds `localStorage` and IndexedDB only, in C2's shape with its four fields: `session` is always `{}` and `caches` always `[]` (the design's 6.2: never sessionStorage, never Cache Storage), so an `import` takes it as it is.",
-    "in the first tab of a new window of the default context that is not focused. The tab closes after the read, also after a failure.",
+    "in the first tab of a new window of the default context that is not focused. Before the read it checks that the tab shows the restore page (C6 step 3's check). The tab closes after the read, also after a failure.",
+    "On a Chrome with no other tab of the default context (for example one with no other normal window), the export's window stays open, not focused, with an `about:blank` tab (C10's window rule); from stage 3, the service stops a Chrome that it started only for the export.",
     "An export and an import never run at once in one receiver: channel `main` runs one request at a time (above), and the two share one queue",
     "The wait: the daemon waits 120 s for `export_storage` (above), as for `import`. The link answers `timeout` at 115 s, and the export ends before 112 s, with the import's budget (C6, step 5).",
-    "an answer above it goes as `too large`.",
+    'The receiver then answers `{"origin":"<origin>","tooLarge":{"stage":"read","bytes":<the res\'s UTF-8 bytes>,"largest":null}}` in its place, so an export never answers `too large`.',
     "no log line, error or name of the receiver holds a stored value or a field of the request.",
   ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
   for (const e of ["open tab", "rules", "attach", "fetch enable", "restore page", "codec", "read storage", "detach", "close tab", "end rules"]) {
     assert.ok(part.includes("`" + e + "`"), `C4 names the error ${e}`);
   }
   assert.ok(says(C4, "The daemon waits 10 s for `ping` and `set_scopes`, 120 s for `import` and `export_storage`."));
+  assert.ok(!says(part, "can give `too large`"), "the old words of the size are gone");
   assert.ok(FEATURES.includes("export_storage") && helloV.hello.features.includes("export_storage"));
   assert.deepEqual([...FEATURES], helloV.hello.features);
   assert.deepEqual(PAGE_OPTIONS, { caches: false, session: false });
@@ -2516,6 +2519,7 @@ test("the storage export: C4's part states export_storage, its checks, its answe
     "**The export (C4, `export_storage`).** The storage export runs steps 2 to 5 in reverse for one `origin`, with no step 1: it closes no tab of the origin and changes no cookie.",
     'always the first tab of `windows.create({url: "about:blank", focused: false})` in the default context, never a tab of an open window',
     "Then the import's rules (below) with the origin's host as `domain`",
+    "After `webNavigation.onCompleted` for `R`: `executeScript({func: isRestorePage, args: [R]})`, step 3's check of `replacePageState` (title \"agentwatch\", no script elements, `location.href === R`): a page that fails it (for example a site's service worker that answered `R`) fails \"restore page\", and nothing is read.",
     `\`executeScript({func: readPageState, args: [max_bytes, origin, ${JSON.stringify(PAGE_OPTIONS).replace(/,/g, ", ").replace(/:/g, ": ")}]})\``,
     "never sessionStorage or Cache Storage, and it stops at `max_bytes` (`tooLarge`). A page that does not show `origin` fails \"restore page\".",
     "then the end of the import's rules: first the tab, then the rules.",

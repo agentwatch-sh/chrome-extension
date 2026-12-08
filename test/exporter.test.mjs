@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { exportStorage, MAX_EXPORT_BYTES, PAGE_OPTIONS } from "../agent/exporter.js";
+import { exportStorage, isRestorePage, MAX_EXPORT_BYTES, PAGE_OPTIONS } from "../agent/exporter.js";
 import { importState } from "../agent/importer.js";
 import { attachments } from "../agent/attach.js";
 import { importRules } from "../agent/dnr.js";
 import { FEATURES } from "../agent/link.js";
+import { MAX_TO_DAEMON } from "../agent/wire.js";
 import { mainOps } from "../agent/allowlist.js";
 import { readPageState } from "../agent/lib/read-page.js";
 import { makeFakeChrome as makeFake } from "./fake-chrome.mjs";
@@ -100,16 +101,39 @@ async function rejectsWith(promise, message) {
 
 function describeCall([path, args]) {
   if (path === "debugger.sendCommand") return path + " " + args[1];
-  if (path === "scripting.executeScript") return path + " " + (args[0].files ? "files" : args[0].func === readPageState ? "readPageState" : "func");
+  if (path === "scripting.executeScript") {
+    const { files, func } = args[0];
+    return path + " " + (files ? "files" : func === readPageState ? "readPageState" : func === isRestorePage ? "isRestorePage" : "func");
+  }
   return path;
 }
 const names = (f) => f.calls.filter(([p]) => !p.startsWith("runtime.") && !p.startsWith("port.")).map(describeCall);
 
-// The page reader as the test gives it: read(args) is its result (an object, given as one JSON string,
-// as readPageState returns it), or a promise; the codec's injection answers as Chrome does.
-function pageReader(f, read) {
+// The page globals of one call of fn: document.title, document.scripts and location.href.
+function onPage({ title, scripts, href }, fn) {
+  const saved = ["document", "location"].map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
+  Object.defineProperty(globalThis, "document", { value: { title, scripts: { length: scripts } }, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "location", { value: { href }, configurable: true, writable: true });
+  try {
+    return fn();
+  } finally {
+    for (const [k, d] of saved) {
+      if (d) Object.defineProperty(globalThis, k, d);
+      else delete globalThis[k];
+    }
+  }
+}
+
+// The page as the test gives it. read(args) is the reader's result (an object, given as one JSON string,
+// as readPageState returns it), or a promise. The page check (isRestorePage) runs on the page that page
+// gives, by default the restore page (the URL that the check expects); the codec answers as Chrome does.
+function pageReader(f, read, page = null) {
   f.impl["scripting.executeScript"] = async (injection) => {
     if (injection.files) return [{ frameId: 0, result: undefined }];
+    if (injection.func === isRestorePage) {
+      const shown = page ?? { title: "agentwatch", scripts: 0, href: injection.args[0] };
+      return [{ frameId: 0, result: onPage(shown, () => injection.func(...injection.args)) }];
+    }
     const r = await read(injection.args, injection);
     return [{ frameId: 0, result: typeof r === "string" ? r : JSON.stringify(r) }];
   };
@@ -158,6 +182,7 @@ test("a good export runs C6's restore page in reverse, in order, and answers the
     "debugger.sendCommand Fetch.enable",
     "tabs.update",
     "debugger.sendCommand Fetch.fulfillRequest",
+    "scripting.executeScript isRestorePage",
     "scripting.executeScript files",
     "scripting.executeScript readPageState",
     "debugger.sendCommand Fetch.disable",
@@ -174,8 +199,9 @@ test("a good export runs C6's restore page in reverse, in order, and answers the
   assert.deepEqual(f.sessionRules_, []);
 
   const execs = f.callsTo("scripting.executeScript").map((a) => a[0]);
-  assert.deepEqual(execs[0], { target: { tabId: 71 }, files: ["lib/codec.js"] });
-  assert.deepEqual(execs[1], { target: { tabId: 71 }, func: readPageState, args: [MAX_EXPORT_BYTES, ORIGIN, { caches: false, session: false }] });
+  assert.deepEqual(execs[0], { target: { tabId: 71 }, func: isRestorePage, args: [R] });
+  assert.deepEqual(execs[1], { target: { tabId: 71 }, files: ["lib/codec.js"] });
+  assert.deepEqual(execs[2], { target: { tabId: 71 }, func: readPageState, args: [MAX_EXPORT_BYTES, ORIGIN, { caches: false, session: false }] });
   assert.deepEqual(PAGE_OPTIONS, { caches: false, session: false });
   assert.deepEqual(during, [[true, HOST]], "the tab is the restore tab while the page reads, with the origin's host");
 
@@ -350,6 +376,81 @@ test("tooLarge passes through as the reader gives it, with the origin, and the t
   }
 });
 
+test("a page that is not the restore page fails restore page before any read: a site's worker that answered R, a title, a script or another URL; the tab closes and the rules end", async () => {
+  for (const page of [
+    { title: "Site", scripts: 1, href: R },
+    { title: "agentwatch", scripts: 1, href: R },
+    { title: "", scripts: 0, href: R },
+    { title: "agentwatch", scripts: 0, href: ORIGIN + "/" },
+  ]) {
+    const f = makeFakeChrome();
+    const reads = [];
+    pageReader(f, (args) => {
+      reads.push(args);
+      return { origin: args[1], storage: STORAGE, skipped: [] };
+    }, page);
+    await rejectsWith(exportStorage(f.chrome, req(), opts()), "restore page");
+    assert.deepEqual(reads, [], "no read");
+    assert.deepEqual(f.callsTo("scripting.executeScript").map(([i]) => i.func), [isRestorePage], "no codec and no reader in the page");
+    assert.deepEqual(f.callsTo("debugger.detach"), [[{ tabId: 71 }]]);
+    assert.deepEqual(closesOf(f), [71]);
+    assert.deepEqual(f.sessionRules_, []);
+    assert.equal(attachments(f.chrome).isRestoreTab(71), false);
+  }
+});
+
+test("isRestorePage is the import's check: the title agentwatch, no script, the expected URL; it never throws", () => {
+  assert.equal(onPage({ title: "agentwatch", scripts: 0, href: R }, () => isRestorePage(R)), true);
+  assert.equal(onPage({ title: "agentwatch", scripts: 0, href: R }, () => isRestorePage(R + "x")), false);
+  assert.equal(onPage({ title: "agentwatch ", scripts: 0, href: R }, () => isRestorePage(R)), false);
+  assert.equal(onPage({ title: "agentwatch", scripts: 2, href: R }, () => isRestorePage(R)), false);
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { get: () => { throw new Error("no"); }, configurable: true });
+  try {
+    assert.equal(isRestorePage(R), false);
+  } finally {
+    if (saved) Object.defineProperty(globalThis, "document", saved);
+    else delete globalThis.document;
+  }
+  // Chrome sends only the function's source: it names no other function of its module.
+  const src = isRestorePage.toString();
+  for (const name of src.match(/[A-Za-z_$][\w$]*/g)) {
+    assert.ok(["function", "isRestorePage", "expectedUrl", "try", "return", "document", "title", "scripts", "length", "location", "href", "catch", "false", "agentwatch"].includes(name), name);
+  }
+});
+
+test("an answer that is within max_bytes but whose res passes the line limit answers tooLarge, never the error too large; one at the limit goes as it is", async () => {
+  const resBytes = (answer, id = "e1") => Buffer.byteLength(JSON.stringify({ t: "res", id, ok: true, data: answer }));
+  const withLocal = (n) => ({ local: { k: "x".repeat(n) }, session: {}, idb: [], caches: [] });
+  const base = resBytes({ origin: ORIGIN, storage: withLocal(0), skipped: [] });
+  // The storage itself is below max_bytes (the reader keeps it); the res is one byte above the line.
+  const over = withLocal(MAX_TO_DAEMON - base + 1);
+  assert.ok(Buffer.byteLength(JSON.stringify(over)) < MAX_EXPORT_BYTES);
+  let f = makeFakeChrome();
+  pageReader(f, (args) => ({ origin: args[1], storage: over, skipped: [] }));
+  let result = await exportStorage(f.chrome, req(), opts());
+  assert.deepEqual(result, { origin: ORIGIN, tooLarge: { stage: "read", bytes: MAX_TO_DAEMON + 1, largest: null } });
+  assert.deepEqual(closesOf(f), [71]);
+  // The res's own id counts.
+  f = makeFakeChrome();
+  const fit = withLocal(MAX_TO_DAEMON - base);
+  pageReader(f, (args) => ({ origin: args[1], storage: fit, skipped: [] }));
+  result = await exportStorage(f.chrome, req({ id: "e12" }), opts());
+  assert.deepEqual(result.tooLarge, { stage: "read", bytes: MAX_TO_DAEMON + 1, largest: null });
+  // At the line exactly: the storage goes.
+  f = makeFakeChrome();
+  pageReader(f, (args) => ({ origin: args[1], storage: fit, skipped: [] }));
+  result = await exportStorage(f.chrome, req(), opts());
+  assert.equal(resBytes(result), MAX_TO_DAEMON);
+  assert.equal(result.storage.local.k.length, MAX_TO_DAEMON - base);
+  // UTF-8 bytes, not code units.
+  f = makeFakeChrome();
+  const wide = { local: { k: "\u20ac".repeat(Math.ceil(MAX_TO_DAEMON / 3)) }, session: {}, idb: [], caches: [] };
+  pageReader(f, (args) => ({ origin: args[1], storage: wide, skipped: [] }));
+  result = await exportStorage(f.chrome, req(), opts());
+  assert.equal(result.tooLarge.bytes, resBytes({ origin: ORIGIN, storage: wide, skipped: [] }));
+});
+
 test("max_bytes goes to the reader as it came: 1 and 8 MiB are good", async () => {
   for (const max of [1, 4096, MAX_EXPORT_BYTES]) {
     const f = makeFakeChrome();
@@ -371,6 +472,9 @@ test("a bad origin or a bad max_bytes answers bad request before any chrome call
     "https://x" + "@" + HOST, " https://www.app.localhost", "file:///etc/hosts", "chrome://settings",
     "chrome-extension://abcdefghijklmnopabcdefghijklmnop", "ftp://www.app.localhost", "data:text/html,x", "about:blank",
     "", "www.app.localhost", 42, null, undefined, {}, ["https://www.app.localhost"], true,
+    // The host is no normalized entry of C5, as an import's domain must be (agent/importer.js, validState).
+    "http://localhost:3000", "http://localhost", "http://127.0.0.1:8080", "http://[::1]:8080", "https://www.app.localhost.",
+    "https://a_b.app.localhost", "http://intranet",
   ];
   const badMax = [0, -1, MAX_EXPORT_BYTES + 1, 1.5, "100", "8388608", NaN, Infinity, null, undefined, true, [1], {}];
   const reqs = [
@@ -386,7 +490,7 @@ test("a bad origin or a bad max_bytes answers bad request before any chrome call
     assert.deepEqual(f.calls, [], JSON.stringify(r));
   }
   // A port and a plain-http origin are origins too.
-  for (const origin of ["http://localhost:3000", "https://www.app.localhost:8443", "http://127.0.0.1:8080"]) {
+  for (const origin of ["https://www.app.localhost:8443", "http://www.app.localhost", "http://app.localhost:3000", "https://xn--bcher-kva.example"]) {
     const f = makeFakeChrome();
     pageReader(f, (args) => ({ origin: args[1], storage: STORAGE, skipped: [] }));
     const result = await exportStorage(f.chrome, req({ origin }), opts());
@@ -497,6 +601,15 @@ test("through the receiver's link: an export answers its data in one res of chan
   sendMain(req({ id: "x1" }));
   for (let i = 0; i < 50 && resOf("x1").length === 0; i++) await flush();
   assert.deepEqual(resOf("x1"), [{ t: "res", id: "x1", ok: true, data: { origin: ORIGIN, storage: STORAGE, skipped: [] } }]);
+  const big = { local: { k: "x".repeat(MAX_TO_DAEMON) }, session: {}, idb: [], caches: [] };
+  f.pageRead = { storage: big, skipped: [] };
+  sendMain(req({ id: "x3" }));
+  for (let i = 0; i < 50 && resOf("x3").length === 0; i++) await flush();
+  const [x3] = resOf("x3");
+  assert.equal(x3.ok, true, "never the error too large");
+  assert.deepEqual(Object.keys(x3.data), ["origin", "tooLarge"]);
+  assert.equal(x3.data.tooLarge.stage, "read");
+  f.pageRead = { storage: STORAGE, skipped: [] };
   sendMain(req({ id: "x2", origin: ORIGIN + "/" }));
   for (let i = 0; i < 10 && resOf("x2").length === 0; i++) await flush();
   assert.deepEqual(resOf("x2"), [{ t: "res", id: "x2", ok: false, error: "bad request" }]);

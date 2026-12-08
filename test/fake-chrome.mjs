@@ -89,6 +89,7 @@ export function makeFakeChrome() {
     permissions_: { origins: [], permissions: [] },
     partitionKey: undefined, // reply of cookies.getPartitionKey, or undefined for none
     pageRead: { storage: { local: {}, session: {}, idb: [], caches: [] }, skipped: [] },
+    restorePageCheck: true, // the answer of the storage export's page check (isRestorePage)
     permissionAnswer: true,
     pageResult: { local: 0, session: 0, idb_databases: 0, idb_records: 0, cache_entries: 0, errors: [] },
     manifest: { version: "0.1.0" },
@@ -365,6 +366,9 @@ export function makeFakeChrome() {
     scripting: {
       executeScript: rec("scripting.executeScript", async (injection) => {
         const isPageState = typeof injection.func === "function" && injection.func.name === "replacePageState";
+        if (typeof injection.func === "function" && injection.func.name === "isRestorePage") {
+          return [{ frameId: 0, result: fake.restorePageCheck }];
+        }
         // readPageState returns its read as one JSON string. Unless the test
         // names another origin, the page shows the origin the reader expects.
         if (typeof injection.func === "function" && injection.func.name === "readPageState") {
