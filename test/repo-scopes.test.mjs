@@ -1,6 +1,7 @@
 // The repo profiles in the receiver (C4, "The repo profiles"; agent-browser's C11, the receiver's part): the hello's
-// feature repo_scopes, a repo-shaped set_scopes whose local scopes each have "*", the content setting's host check,
-// C5's public rules for several "*" scopes (one block rule 91, two allow rules for each scope) and the sweep of one.
+// features repo_scopes and travel_scopes, a repo-shaped set_scopes whose scopes each have "*" (local scopes, and with
+// travel_scopes remote ones, on a travel's link), the content setting's host check, C5's public rules for several "*"
+// scopes (one block rule 91, two allow rules for each scope) and the sweep of one.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -327,6 +328,9 @@ test("a remote scope keeps the rest of the repo shape: with a list name or null,
     ["a list", repo(["linux/web-1"], { lists: { md: ["a.example"] } }), 1],
     ["no exclude", (({ exclude: _, ...m }) => m)(repo(["linux/web-1"])), 1],
     ["the operator null", repo(["linux/web-1"], { operator: null }), 1],
+    ["a default", repo(["linux/web-1"], { default: "md" }), 1],
+    ["the operator a list name", repo(["linux/web-1"], { operator: "md" }), 1],
+    ["a bad exclude", repo(["linux/web-1"], { exclude: ["box.example.net."] }), 1],
     ["a blanket shape", { lists: {}, scopes: { "linux/web-1": "*" }, default: null, operator: null, exclude: BOX }, 1],
   ];
   for (const [why, msg, refused] of cases) {

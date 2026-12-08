@@ -664,11 +664,14 @@ the repo profiles on the Mac). The receiver needs no change for the Mac.
   the class stays blocked, as a host off a list. Only a receiver whose hello has the feature `blanket` takes the value,
   and only for a local scope of a blanket-shaped `set_scopes`: `lists` an empty object, `default` `null`, `operator`
   `null` or absent, exactly one scope (the one with `"*"`), and a good `exclude` or none (below). Any other `"*"` (a
-  remote scope's, or one in an object of another shape) counts 1 in `refused` and applies as `null`, so a `"*"` that
-  reaches a receiver of the shared profile by mistake fails closed. From stage 3 the service sends it only to such a
-  receiver, and only on the blanket Chrome's link. A receiver without the feature applies `"*"` as `null` and counts it
-  in `refused` (it is no valid name), so the scope has no list and fails closed. The repo profiles (below) add one more
-  shape, for a receiver with the feature `repo_scopes`.
+  remote scope's, or one in an object of another shape) counts 1 in `refused` and applies as `null`, except in the repo
+  shape (the repo profiles, below). The receiver does not know which profile it runs in, so a `"*"` of the blanket shape
+  or of the repo shape applies also in a receiver of the shared profile: only the sender keeps it out. From stage 3 the
+  service sends the blanket shape only to such a receiver, and only on the blanket Chrome's link, and the repo shape
+  only on a repo profile's link or a travel's link (the repo profiles, below). A receiver without the feature applies
+  `"*"` as `null` and counts it in `refused` (it is no valid name), so the scope has no list and fails closed. The repo
+  profiles (below) add one more shape, for a receiver with the feature `repo_scopes`, and with the feature
+  `travel_scopes` a remote scope's `"*"` in that shape.
 - The public host class. A host is of the class when it is a name of two labels or more, each label of `[a-z0-9_-]`
   (lowercase, punycode and with no trailing dot, as C5 writes an entry), whose last label holds a letter or `_`, and it
   is none of these: an IP literal (IPv4 in each form that Chrome's URL parser takes, such as `0x7f.1` or `2130706433`,
@@ -694,10 +697,13 @@ the repo profiles on the Mac). The receiver needs no change for the Mac.
 **The repo profiles (the receiver 0.3.20).** The design is agent-browser
 `docs/superpowers/specs/2026-12-04-per-repo-profiles-design.md`, sections 4.3 and 11 (11.9, O6), and agent-browser
 `docs/contracts/C11.md`, the repo profiles, "The receiver's part". Each repo has an agent Chrome of its own (its
-profile), with its own receiver and its own native link, and a local scope there opens any host of the public host
-class (the blanket profile, above). The receiver keeps each tab's scope (C10, each tab's scope), so each session of the
-repo stays a scope of its own, each with `"*"`. From stage 3 only agent-browser's service sends this shape, and only on
-a repo profile's link; the daemon never sends it.
+profile), with its own receiver and its own native link. A travel's Chrome is one more Chrome of that kind: the Chrome
+that a travel starts on the serving box, in repo mode on a folder of its own, never one of that box's repo profiles
+(agent-browser `docs/superpowers/specs/2026-12-08-mac-profiles-and-travel-design.md`, section 6.8). A travel's link is
+its native link. A local scope there opens any host of the public host class (the blanket profile, above), and with the
+feature `travel_scopes` so does a remote scope. The receiver keeps each tab's scope (C10, each tab's scope), so each
+session of the repo stays a scope of its own, each with `"*"`. From stage 3 only agent-browser's service sends this
+shape, and only on a repo profile's link or a travel's link; the daemon never sends it.
 
 - The feature. A receiver with this part has the feature `"repo_scopes"` in its hello's `features`. The hello line
   above and `test/vectors/hello.json` hold it. A receiver without it applies each `"*"` of the repo shape as `null` and
@@ -705,26 +711,27 @@ a repo profile's link; the daemon never sends it.
 - The feature `travel_scopes`. A receiver whose repo shape also takes a remote scope with `"*"` (below) has the feature
   `"travel_scopes"` in its hello's `features`. The hello line above and `test/vectors/hello.json` hold it. A receiver
   without it gives an object that holds a remote scope no repo shape, so each `"*"` of that object counts 1 in `refused`
-  and applies as `null` (it fails closed). From stage 3 agent-browser's service sends a travel's link the repo shape
-  with remote scopes only to a receiver with the feature.
+  and applies as `null` (it fails closed). From stage 3 agent-browser's service sends the repo shape with remote scopes
+  on a travel's link (above) only to a receiver with the feature.
 - The repo shape. Only a receiver whose hello has the feature `repo_scopes` takes it: a `set_scopes` with `lists` an
   empty object, `default` `null`, `operator` `"*"`, one scope or more, each with `"*"`, and a good `exclude` (the
   blanket profile, above). Each scope of the object is a local scope with `"*"` (the receiver's call, the smallest rule
   that C11 allows) or, with the feature `travel_scopes`, a remote scope with `"*"` (a travel's link: agent-browser
-  `docs/contracts/C12.md`, the travel). An object that holds a scope with `null` or a list name, or a name that matches
-  neither of C11's patterns, has no repo shape; without the feature, neither has an object that also holds a remote
-  scope. The receiver applies C4's rule of `"*"` to each of those scopes (the public host class minus `exclude`), with
-  no count in `refused`, and its check of a content setting's host takes a host of the class (C10, `contentDetails`).
-  The marked tabs have the `operator` value `"*"` (rule 8), as before.
+  `docs/superpowers/specs/2026-12-08-mac-profiles-and-travel-design.md`, sections 6.2 and 6.8). An object that holds a
+  scope with `null` or a list name, or a name that matches neither of C11's patterns, has no repo shape; without the
+  feature, neither has an object that also holds a remote scope. The receiver applies C4's rule of `"*"` to each of
+  those scopes (the public host class minus `exclude`), with no count in `refused`, and its check of a content setting's
+  host takes a host of the class (C10, `contentDetails`). The marked tabs have the `operator` value `"*"` (rule 8), as
+  before.
 - Every other `"*"` stays as C4 says: outside the blanket shape and the repo shape, it counts 1 in `refused` and applies
   as `null`, for example a remote scope's `"*"` in a blanket-shaped object, or a `"*"` in an object with a list, with a
   `default` that is not `null`, or with a bad `exclude`. The blanket shape stays as the blanket profile says.
 - C5's public rules hold for each `"*"` scope: two allow rules of its own, and one block rule 91 for the tabs of all of
   them and the other tabs that C5 names.
 - The shared vectors: `test/vectors/scopes.json` holds a repo-shaped object, two with remote scopes (one beside a local
-  scope, one of remote scopes only: the feature `travel_scopes`), four objects that fail closed (one more scope with
-  `null`, a remote scope with a list name, a remote scope with `null`, no `exclude`), and the sweep of one of two `"*"`
-  scopes, and `test/vectors/hello.json` the features.
+  scope, one of remote scopes only: each marked `"feature":"travel_scopes"`, as each case that needs the feature), four
+  objects that fail closed (one more scope with `null`, a remote scope with a list name, a remote scope with `null`, no
+  `exclude`), and the sweep of one of two `"*"` scopes, and `test/vectors/hello.json` the features.
 
 **The storage export (`export_storage`).** The design is agent-browser
 `docs/superpowers/specs/2026-12-08-mac-profiles-and-travel-design.md`, sections 6.2, 6.3 and 8: a repo's browser state

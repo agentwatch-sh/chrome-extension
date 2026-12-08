@@ -16,14 +16,15 @@ export const isScope = (v) => typeof v === "string" && (SCOPE_PATTERN.test(v) ||
 // The operator value "*" (C4): the marked tabs may open any site. As a tab's
 // list it covers every host; no list name can be "*" (the scope pattern).
 export const ANY = "*";
-// A local scope's value "*" (C4, the blanket profile; board ab-4wh.2): the
+// A scope's value "*" (C4, the blanket profile and the repo profiles): the
 // scope may open any host of the public host class, minus the names of the
 // object's exclude. The service sends it only on the blanket Chrome's link,
-// in a blanket-shaped object (review M6): no list, no default, no operator,
-// one scope; or on a repo profile's link, in a repo-shaped object (C4, the
-// repo profiles), where a travel's link also gives a remote scope "*" (the
-// feature travel_scopes). listOf gives "*" for such a scope, and entriesOf
-// gives its public list, {public: true, exclude}, which no list's entries can be.
+// for a local scope in a blanket-shaped object (review M6): no list, no
+// default, no operator, one scope; or in a repo-shaped object, for local
+// scopes on a repo profile's link and also for remote scopes on a travel's
+// link (the feature travel_scopes). listOf gives "*" for such a scope, and
+// entriesOf gives its public list, {public: true, exclude}, which no list's
+// entries can be.
 export const PUBLIC = "*";
 // The names that are no public host, with every name under them (C4; review
 // I1: localdomain, as localhost.localdomain resolves to loopback).

@@ -84,10 +84,10 @@ const goodExclude = (x) => x === undefined || (Array.isArray(x) && x.length <= 8
 const blanketShape = (msg) => isObj(msg.lists) && Object.keys(msg.lists).length === 0 && msg.default === null && (msg.operator === undefined || msg.operator === null)
   && isObj(msg.scopes) && Object.keys(msg.scopes).length === 1 && goodExclude(msg.exclude);
 // The repo shape (C4, the repo profiles): the operator's "*", and one scope or more, each with "*": a local scope, or with
-// the feature travel_scopes a remote one (a travel's link).
-const repoShape = (msg) => isObj(msg.lists) && Object.keys(msg.lists).length === 0 && msg.default === null && msg.operator === "*"
-  && isObj(msg.scopes) && Object.keys(msg.scopes).length > 0 && Object.entries(msg.scopes).every(([s, v]) => anyScope(s) && v === "*") && Array.isArray(msg.exclude) && goodExclude(msg.exclude);
-function applySetScopes(msg) {
+// the feature travel_scopes (travel false: a receiver or a relay without it) a remote one (a travel's link).
+const repoShape = (msg, travel = true) => isObj(msg.lists) && Object.keys(msg.lists).length === 0 && msg.default === null && msg.operator === "*"
+  && isObj(msg.scopes) && Object.keys(msg.scopes).length > 0 && Object.entries(msg.scopes).every(([s, v]) => (travel ? anyScope(s) : NAME.test(s)) && v === "*") && Array.isArray(msg.exclude) && goodExclude(msg.exclude);
+function applySetScopes(msg, { travel = true } = {}) {
   let refused = 0;
   const lists = {};
   if (isObj(msg.lists)) {
@@ -105,7 +105,7 @@ function applySetScopes(msg) {
   if (isObj(msg.scopes)) {
     for (const [scope, v] of Object.entries(msg.scopes)) {
       if (!anyScope(scope)) refused += 1; // applies as absent
-      else if (v === "*" && (repoShape(msg) || (NAME.test(scope) && blanketShape(msg)))) scopes[scope] = "*"; // the public host class
+      else if (v === "*" && (repoShape(msg, travel) || (NAME.test(scope) && blanketShape(msg)))) scopes[scope] = "*"; // the public host class
       else if (!(v === null || validName(v))) {
         refused += 1;
         scopes[scope] = null; // no list, no fall-back to default
@@ -376,7 +376,18 @@ test("each set_scopes vector applies by C4's rules, with its count in refused", 
     assert.deepEqual(applied(a), v.applies, v.note);
     assert.equal(a.refused, v.refused, `${v.note}: refused`);
     for (const [scope, list] of Object.entries(v.listOf ?? {})) assert.equal(a.listOf(scope), list, `${v.note}: the list of ${scope}`);
+    // The feature travel_scopes: a case marked with it applies otherwise without it (each "*" fails closed); every other
+    // case applies the same with or without it, so a relay or a receiver without the feature can run it as it is.
+    assert.ok(!Object.hasOwn(v, "feature") || v.feature === "travel_scopes", `${v.note}: the only feature mark is travel_scopes`);
+    const without = applySetScopes(v.in, { travel: false });
+    if (v.feature === "travel_scopes") {
+      assert.notDeepEqual(applied(without), v.applies, `${v.note}: it needs the feature`);
+      for (const [scope, val] of Object.entries(v.in.scopes)) if (val === "*") assert.equal(without.listOf(scope), null, `${v.note}: without the feature ${scope} fails closed`);
+    } else {
+      assert.deepEqual([applied(without), without.refused], [v.applies, v.refused], `${v.note}: the same without the feature`);
+    }
   }
+  assert.equal(vectors.filter((v) => v.feature === "travel_scopes").length, 2, "two cases need travel_scopes");
   // Each rule of C4 has a vector.
   const has = (f) => scopesV.cases.some(f);
   const lists = (v) => (isObj(v.in.lists) ? v.in.lists : {});
@@ -2389,7 +2400,9 @@ test("the blanket profile (board ab-4wh): C4's part states the feature blanket, 
     'In `set_scopes` a value of `scopes` may be `"*"`, as `operator` may be: the scope may open any `http(s)` host of the public host class (below).',
     "Its tabs' main frames, frames and `<object>`/`<embed>` documents load a host of the class (C5, the public rules). Unlike a list's frame rule, which judges the top-level page, the frame rule of `\"*\"` judges the frame's own host: a page of the class loads no frame of a host outside the class, and a top-level document with no request (`about:blank`) loads a frame of a host of the class.",
     "Only a receiver whose hello has the feature `blanket` takes the value, and only for a local scope of a blanket-shaped `set_scopes`: `lists` an empty object, `default` `null`, `operator` `null` or absent, exactly one scope (the one with `\"*\"`), and a good `exclude` or none (below).",
-    "Any other `\"*\"` (a remote scope's, or one in an object of another shape) counts 1 in `refused` and applies as `null`, so a `\"*\"` that reaches a receiver of the shared profile by mistake fails closed.",
+    "Any other `\"*\"` (a remote scope's, or one in an object of another shape) counts 1 in `refused` and applies as `null`, except in the repo shape (the repo profiles, below).",
+    "The receiver does not know which profile it runs in, so a `\"*\"` of the blanket shape or of the repo shape applies also in a receiver of the shared profile: only the sender keeps it out.",
+    "From stage 3 the service sends the blanket shape only to such a receiver, and only on the blanket Chrome's link, and the repo shape only on a repo profile's link or a travel's link (the repo profiles, below).",
     "`exclude` (board ab-4wh, review I1). One more field of a blanket-shaped `set_scopes`: a list of the host names that the `\"*\"` scope may not open, each one with every name under it.",
     "At most 8 names, and at most 512 characters in all, so that the block rule of C5's public rules stays under Chrome's size limit of a `regexFilter`.",
     "An `exclude` that breaks a rule (it is not a list, or a name breaks a rule) makes the object's `\"*\"` count 1 in `refused` and apply as `null` (fail closed). An object with no `\"*\"` ignores `exclude`.",
@@ -2436,10 +2449,13 @@ test("the repo profiles: C4's part states the feature repo_scopes, the repo shap
   assert.ok(at > flat(C4).indexOf("**The blanket profile ("), "C4 has the part, after the blanket profile");
   const part = flat(C4).slice(at);
   for (const s of [
-    "From stage 3 only agent-browser's service sends this shape, and only on a repo profile's link; the daemon never sends it.",
+    "From stage 3 only agent-browser's service sends this shape, and only on a repo profile's link or a travel's link; the daemon never sends it.",
+    "A travel's Chrome is one more Chrome of that kind: the Chrome that a travel starts on the serving box, in repo mode on a folder of its own, never one of that box's repo profiles (agent-browser `docs/superpowers/specs/2026-12-08-mac-profiles-and-travel-design.md`, section 6.8). A travel's link is its native link.",
+    "A local scope there opens any host of the public host class (the blanket profile, above), and with the feature `travel_scopes` so does a remote scope.",
+    "From stage 3 agent-browser's service sends the repo shape with remote scopes on a travel's link (above) only to a receiver with the feature.",
     'A receiver with this part has the feature `"repo_scopes"` in its hello\'s `features`. The hello line above and `test/vectors/hello.json` hold it.',
     'Only a receiver whose hello has the feature `repo_scopes` takes it: a `set_scopes` with `lists` an empty object, `default` `null`, `operator` `"*"`, one scope or more, each with `"*"`, and a good `exclude` (the blanket profile, above).',
-    'Each scope of the object is a local scope with `"*"` (the receiver\'s call, the smallest rule that C11 allows) or, with the feature `travel_scopes`, a remote scope with `"*"` (a travel\'s link: agent-browser `docs/contracts/C12.md`, the travel). An object that holds a scope with `null` or a list name, or a name that matches neither of C11\'s patterns, has no repo shape; without the feature, neither has an object that also holds a remote scope.',
+    'Each scope of the object is a local scope with `"*"` (the receiver\'s call, the smallest rule that C11 allows) or, with the feature `travel_scopes`, a remote scope with `"*"` (a travel\'s link: agent-browser `docs/superpowers/specs/2026-12-08-mac-profiles-and-travel-design.md`, sections 6.2 and 6.8). An object that holds a scope with `null` or a list name, or a name that matches neither of C11\'s patterns, has no repo shape; without the feature, neither has an object that also holds a remote scope.',
     'The feature `travel_scopes`. A receiver whose repo shape also takes a remote scope with `"*"` (below) has the feature `"travel_scopes"` in its hello\'s `features`. The hello line above and `test/vectors/hello.json` hold it.',
     'A receiver without it gives an object that holds a remote scope no repo shape, so each `"*"` of that object counts 1 in `refused` and applies as `null` (it fails closed).',
     'for example a remote scope\'s `"*"` in a blanket-shaped object, or a `"*"` in an object with a list',
@@ -2447,10 +2463,11 @@ test("the repo profiles: C4's part states the feature repo_scopes, the repo shap
     'Every other `"*"` stays as C4 says: outside the blanket shape and the repo shape, it counts 1 in `refused` and applies as `null`',
     "The blanket shape stays as the blanket profile says.",
     'C5\'s public rules hold for each `"*"` scope: two allow rules of its own, and one block rule 91 for the tabs of all of them and the other tabs that C5 names.',
-    'The shared vectors: `test/vectors/scopes.json` holds a repo-shaped object, two with remote scopes (one beside a local scope, one of remote scopes only: the feature `travel_scopes`), four objects that fail closed (one more scope with `null`, a remote scope with a list name, a remote scope with `null`, no `exclude`), and the sweep of one of two `"*"` scopes, and `test/vectors/hello.json` the features.',
+    'The shared vectors: `test/vectors/scopes.json` holds a repo-shaped object, two with remote scopes (one beside a local scope, one of remote scopes only: each marked `"feature":"travel_scopes"`, as each case that needs the feature), four objects that fail closed (one more scope with `null`, a remote scope with a list name, a remote scope with `null`, no `exclude`), and the sweep of one of two `"*"` scopes, and `test/vectors/hello.json` the features.',
   ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
-  assert.ok(says(C4, "The repo profiles (below) add one more shape, for a receiver with the feature `repo_scopes`."));
-  for (const old of ["an object that also holds a remote scope, a scope with `null` or a list name", "one local scope or more, each with `\"*\"`", "a remote scope's `\"*\"`, no `exclude`"]) {
+  assert.ok(says(C4, "The repo profiles (below) add one more shape, for a receiver with the feature `repo_scopes`, and with the feature `travel_scopes` a remote scope's `\"*\"` in that shape."));
+  for (const old of ["an object that also holds a remote scope, a scope with `null` or a list name", "one local scope or more, each with `\"*\"`", "a remote scope's `\"*\"`, no `exclude`",
+    "by mistake fails closed", "sends a travel's link the repo shape", "`docs/contracts/C12.md`, the travel"]) {
     assert.ok(!says(C4, old), `the old words of the repo shape are gone: ${old}`);
   }
   for (const t of [
