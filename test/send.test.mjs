@@ -7,7 +7,7 @@ import {
   domainOptions, domainChoices, readableSites, visibleStatus, queueSend, resumeSend, PENDING_MS, STALE_MS,
   BOX_TEXT, MOVED_TEXT, SendStop, boxHosts, isBoxSite, boxGetsCookie, KEEPALIVE_MS, readerTooLargeText,
 } from "../operator/send.js";
-import { readPageState } from "../operator/read-page.js";
+import { readPageState } from "../operator/lib/read-page.js";
 import { onSendClick } from "../operator/popup.js";
 import { parseBoxOrigin, addBox, removeBox } from "../operator/options.js";
 import { makeFakeChrome } from "./fake-chrome.mjs";
@@ -584,6 +584,65 @@ test("readPageState reads storage with a cursor, leaves out a database that fail
   // Every open names no version and nothing is deleted.
   assert.deepEqual(idb.log.opens, [["good", undefined], ["bad", undefined]]);
   assert.deepEqual(idb.log.deletes, []);
+});
+
+// The storage export (C4 export_storage) reads with options; the sender passes none, and its read stays as it was.
+test("readPageState with caches false reads no Cache Storage and with session false no sessionStorage; no options or {} read both, byte for byte", async () => {
+  const page = () => ({
+    local: { a: "1" }, session: { s: "2" },
+    idb: fakeIndexedDB({ d: { version: 1, stores: { st: { records: [[1, "made-up"]] } } } }),
+    caches: { c1: [["https://x.example/a", response(200, new TextEncoder().encode("hi"))]] },
+  });
+  const raw = async (...args) => {
+    const restore = installPage(page());
+    try {
+      return await readPageState(...args);
+    } finally {
+      restore();
+    }
+  };
+  const plain = await raw(MAX_SEND_BYTES, PAGE_ORIGIN);
+  assert.equal(await raw(MAX_SEND_BYTES, PAGE_ORIGIN, {}), plain);
+  assert.equal(await raw(MAX_SEND_BYTES, PAGE_ORIGIN, { caches: true, session: true }), plain);
+  const all = JSON.parse(plain);
+  assert.equal(all.storage.caches.length, 1);
+  assert.deepEqual(all.storage.session, { s: "2" });
+
+  const p = page();
+  let cacheCalls = 0;
+  let sessionReads = 0;
+  const restore = installPage(p);
+  const realCaches = globalThis.caches;
+  const realSession = globalThis.sessionStorage;
+  Object.defineProperty(globalThis, "caches", { value: { keys: async () => (cacheCalls += 1, realCaches.keys()), open: async (n) => (cacheCalls += 1, realCaches.open(n)) }, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "sessionStorage", { get: () => (sessionReads += 1, realSession), configurable: true });
+  let r;
+  try {
+    r = JSON.parse(await readPageState(MAX_SEND_BYTES, PAGE_ORIGIN, { caches: false, session: false }));
+  } finally {
+    restore();
+  }
+  assert.deepEqual(Object.keys(r), ["origin", "storage", "skipped"]);
+  assert.deepEqual(Object.keys(r.storage), ["local", "session", "idb", "caches"]);
+  assert.deepEqual(r.storage.local, { a: "1" });
+  assert.deepEqual(r.storage.session, {});
+  assert.deepEqual(r.storage.caches, []);
+  assert.deepEqual(r.storage.idb, all.storage.idb);
+  assert.deepEqual(r.skipped, []);
+  assert.equal(cacheCalls, 0, "no call of Cache Storage");
+  assert.equal(sessionReads, 0, "no read of sessionStorage");
+});
+
+test("readPageState with caches false: a cache never counts toward the limit, and tooLarge names a database only", async () => {
+  const idb = fakeIndexedDB({ d: { version: 1, stores: { s: { records: [[1, "x".repeat(30000)]] } } } });
+  const big = new Uint8Array(30000);
+  const caches = { huge: [["https://x.example/b", response(200, big)]] };
+  let r = await readWith({ idb: fakeIndexedDB({}), caches }, 20000, PAGE_ORIGIN, { caches: false });
+  assert.equal(r.tooLarge, undefined, "the cache is not read");
+  assert.deepEqual(r.storage.caches, []);
+  r = await readWith({ idb, caches }, 20000, PAGE_ORIGIN, { caches: false });
+  assert.equal(r.tooLarge.stage, "read");
+  assert.deepEqual([r.tooLarge.largest.kind, r.tooLarge.largest.name], ["database", "d"]);
 });
 
 test("readPageState reads a large store in batches; the first batch is small", async () => {

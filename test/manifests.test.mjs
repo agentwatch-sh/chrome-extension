@@ -55,7 +55,7 @@ test("operator manifest", () => {
     assert.equal(sender.action.default_icon[n], `icons/icon-${n}.png`);
     assert.ok(existsSync(new URL("../operator/" + sender.icons[n], import.meta.url)));
   }
-  for (const f of ["popup.html", "popup.js", "popup.css", "options.html", "options.js", "send.js", "read-page.js"]) {
+  for (const f of ["popup.html", "popup.js", "popup.css", "options.html", "options.js", "send.js", "lib/read-page.js"]) {
     assert.ok(existsSync(new URL("../operator/" + f, import.meta.url)), f);
   }
 });
