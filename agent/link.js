@@ -33,9 +33,10 @@ const MAX_WAITING = 100;
 // windows.create, its rules and fetch_end), so the service fetches only with
 // it; "pay" says that it has the pay act's requests of the secure card
 // checkout (pay_cookies_copy and pay_merchant_block, C4); "export_storage"
-// says that it has the storage export (C4). A reader tests each feature for
-// membership.
-export const FEATURES = Object.freeze(["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage"]);
+// says that it has the storage export (C4); "travel_scopes" says that its
+// repo shape also takes a remote scope with "*" (C4, the repo profiles). A
+// reader tests each feature for membership.
+export const FEATURES = Object.freeze(["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes"]);
 
 // The daemon drops the link at a message over MAX_TO_DAEMON (wire.js). So a
 // bridge res over it goes in parts up to maxResult (C10), any other res over

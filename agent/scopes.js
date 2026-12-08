@@ -21,8 +21,9 @@ export const ANY = "*";
 // object's exclude. The service sends it only on the blanket Chrome's link,
 // in a blanket-shaped object (review M6): no list, no default, no operator,
 // one scope; or on a repo profile's link, in a repo-shaped object (C4, the
-// repo profiles). listOf gives "*" for such a scope, and entriesOf gives its
-// public list, {public: true, exclude}, which no list's entries can be.
+// repo profiles), where a travel's link also gives a remote scope "*" (the
+// feature travel_scopes). listOf gives "*" for such a scope, and entriesOf
+// gives its public list, {public: true, exclude}, which no list's entries can be.
 export const PUBLIC = "*";
 // The names that are no public host, with every name under them (C4; review
 // I1: localdomain, as localhost.localdomain resolves to loopback).
@@ -159,22 +160,22 @@ export function parseScopes(msg) {
   }
   const scopes = {};
   // A "*" applies only for a local scope of a blanket-shaped object with a
-  // good exclude (absent: none), or of a repo-shaped one with a good exclude;
-  // else it counts 1 and applies as null.
+  // good exclude (absent: none), or for a local or a remote scope of a
+  // repo-shaped one with a good exclude; else it counts 1 and applies as null.
   const blanket = isObj(m.lists) && Object.keys(m.lists).length === 0 && m.default === null
     && (!Object.hasOwn(m, "operator") || m.operator === null) && isObj(m.scopes) && Object.keys(m.scopes).length === 1
     && (!Object.hasOwn(m, "exclude") || goodExclude(m.exclude));
-  // C4, the repo profiles.
+  // C4, the repo profiles; a remote scope with the feature travel_scopes.
   const repo = isObj(m.lists) && Object.keys(m.lists).length === 0 && m.default === null && m.operator === ANY
-    && isObj(m.scopes) && Object.keys(m.scopes).length >= 1 && Object.entries(m.scopes).every(([s, v]) => isName(s) && v === PUBLIC)
+    && isObj(m.scopes) && Object.keys(m.scopes).length >= 1 && Object.entries(m.scopes).every(([s, v]) => isScope(s) && v === PUBLIC)
     && Object.hasOwn(m, "exclude") && goodExclude(m.exclude);
   let star = false;
   if (isObj(m.scopes)) {
     for (const [scope, v] of Object.entries(m.scopes)) {
       if (!isScope(scope)) {
         refused += 1; // applies as absent: no connection can name it
-      } else if (v === PUBLIC && isName(scope) && (blanket || repo)) {
-        scopes[scope] = PUBLIC; // a local scope's "*" (C4, the blanket profile and the repo profiles)
+      } else if (v === PUBLIC && (repo || (blanket && isName(scope)))) {
+        scopes[scope] = PUBLIC; // C4, the blanket profile and the repo profiles
         star = true;
       } else if (v === null || isName(v)) {
         scopes[scope] = v;

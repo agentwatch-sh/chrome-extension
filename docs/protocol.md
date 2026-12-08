@@ -219,10 +219,10 @@ frames, the channels, the parts and the messages stay, and the shim sends the sa
 stage 3, and on a box whose switch is off, the daemon is the party, as below.
 
 - receiver -> daemon:
-  `{"t":"hello","v":2,"version":"<manifest version>","channels":["main","bridge"],"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage"]}`
+  `{"t":"hello","v":2,"version":"<manifest version>","channels":["main","bridge"],"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes"]}`
   (`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the
   card payment's pay act requests, below, a local scope's `"*"` of the blanket profile, below, the repo shape of
-  the repo profiles, below, and the storage export, below);
+  the repo profiles, below, the storage export, below, and a remote scope's `"*"` in the repo shape, below);
   `{"t":"res","id":"<id>","ok":true,"data":{...}}` or `{"t":"res","id":"<id>","ok":false,"error":"<text>"}`
   (a res on the bridge channel also has `"ch":"bridge"`, and its `data` can also be a list or `null`:
   C10);
@@ -702,22 +702,29 @@ a repo profile's link; the daemon never sends it.
 - The feature. A receiver with this part has the feature `"repo_scopes"` in its hello's `features`. The hello line
   above and `test/vectors/hello.json` hold it. A receiver without it applies each `"*"` of the repo shape as `null` and
   counts it in `refused`, so the scopes fail closed.
+- The feature `travel_scopes`. A receiver whose repo shape also takes a remote scope with `"*"` (below) has the feature
+  `"travel_scopes"` in its hello's `features`. The hello line above and `test/vectors/hello.json` hold it. A receiver
+  without it gives an object that holds a remote scope no repo shape, so each `"*"` of that object counts 1 in `refused`
+  and applies as `null` (it fails closed). From stage 3 agent-browser's service sends a travel's link the repo shape
+  with remote scopes only to a receiver with the feature.
 - The repo shape. Only a receiver whose hello has the feature `repo_scopes` takes it: a `set_scopes` with `lists` an
-  empty object, `default` `null`, `operator` `"*"`, one local scope or more, each with `"*"`, and a good `exclude`
-  (the blanket profile, above). Each scope of the object is a local scope with `"*"` (the receiver's call, the
-  smallest rule that C11 allows): an object that also holds a remote scope, a scope with `null` or a list name, or a
-  name that matches neither of C11's patterns has no repo shape. The receiver applies C4's rule of `"*"` to each of
-  those scopes (the public host class minus `exclude`), with no count in `refused`, and its check of a content
-  setting's host takes a host of the class (C10, `contentDetails`). The marked tabs have the `operator` value `"*"`
-  (rule 8), as before.
+  empty object, `default` `null`, `operator` `"*"`, one scope or more, each with `"*"`, and a good `exclude` (the
+  blanket profile, above). Each scope of the object is a local scope with `"*"` (the receiver's call, the smallest rule
+  that C11 allows) or, with the feature `travel_scopes`, a remote scope with `"*"` (a travel's link: agent-browser
+  `docs/contracts/C12.md`, the travel). An object that holds a scope with `null` or a list name, or a name that matches
+  neither of C11's patterns, has no repo shape; without the feature, neither has an object that also holds a remote
+  scope. The receiver applies C4's rule of `"*"` to each of those scopes (the public host class minus `exclude`), with
+  no count in `refused`, and its check of a content setting's host takes a host of the class (C10, `contentDetails`).
+  The marked tabs have the `operator` value `"*"` (rule 8), as before.
 - Every other `"*"` stays as C4 says: outside the blanket shape and the repo shape, it counts 1 in `refused` and applies
-  as `null`, for example a remote scope's `"*"`, or a `"*"` in an object with a list, with a `default` that is not
-  `null`, or with a bad `exclude`. The blanket shape stays as the blanket profile says.
+  as `null`, for example a remote scope's `"*"` in a blanket-shaped object, or a `"*"` in an object with a list, with a
+  `default` that is not `null`, or with a bad `exclude`. The blanket shape stays as the blanket profile says.
 - C5's public rules hold for each `"*"` scope: two allow rules of its own, and one block rule 91 for the tabs of all of
   them and the other tabs that C5 names.
-- The shared vectors: `test/vectors/scopes.json` holds a repo-shaped object, three objects that fail closed (one more
-  scope with `null`, a remote scope's `"*"`, no `exclude`), and the sweep of one of two `"*"` scopes, and
-  `test/vectors/hello.json` the feature.
+- The shared vectors: `test/vectors/scopes.json` holds a repo-shaped object, two with remote scopes (one beside a local
+  scope, one of remote scopes only: the feature `travel_scopes`), four objects that fail closed (one more scope with
+  `null`, a remote scope with a list name, a remote scope with `null`, no `exclude`), and the sweep of one of two `"*"`
+  scopes, and `test/vectors/hello.json` the features.
 
 **The storage export (`export_storage`).** The design is agent-browser
 `docs/superpowers/specs/2026-12-08-mac-profiles-and-travel-design.md`, sections 6.2, 6.3 and 8: a repo's browser state

@@ -83,9 +83,10 @@ const excludeName = (e) => typeof e === "string" && e.length <= 253 && e.split("
 const goodExclude = (x) => x === undefined || (Array.isArray(x) && x.length <= 8 && x.join("").length <= 512 && x.every(excludeName));
 const blanketShape = (msg) => isObj(msg.lists) && Object.keys(msg.lists).length === 0 && msg.default === null && (msg.operator === undefined || msg.operator === null)
   && isObj(msg.scopes) && Object.keys(msg.scopes).length === 1 && goodExclude(msg.exclude);
-// The repo shape (C4, the repo profiles): the operator's "*", and one local scope or more, each with "*".
+// The repo shape (C4, the repo profiles): the operator's "*", and one scope or more, each with "*": a local scope, or with
+// the feature travel_scopes a remote one (a travel's link).
 const repoShape = (msg) => isObj(msg.lists) && Object.keys(msg.lists).length === 0 && msg.default === null && msg.operator === "*"
-  && isObj(msg.scopes) && Object.keys(msg.scopes).length > 0 && Object.entries(msg.scopes).every(([s, v]) => NAME.test(s) && v === "*") && Array.isArray(msg.exclude) && goodExclude(msg.exclude);
+  && isObj(msg.scopes) && Object.keys(msg.scopes).length > 0 && Object.entries(msg.scopes).every(([s, v]) => anyScope(s) && v === "*") && Array.isArray(msg.exclude) && goodExclude(msg.exclude);
 function applySetScopes(msg) {
   let refused = 0;
   const lists = {};
@@ -104,7 +105,7 @@ function applySetScopes(msg) {
   if (isObj(msg.scopes)) {
     for (const [scope, v] of Object.entries(msg.scopes)) {
       if (!anyScope(scope)) refused += 1; // applies as absent
-      else if (v === "*" && NAME.test(scope) && (blanketShape(msg) || repoShape(msg))) scopes[scope] = "*"; // a local scope's "*": the public host class
+      else if (v === "*" && (repoShape(msg) || (NAME.test(scope) && blanketShape(msg)))) scopes[scope] = "*"; // the public host class
       else if (!(v === null || validName(v))) {
         refused += 1;
         scopes[scope] = null; // no list, no fall-back to default
@@ -159,7 +160,7 @@ test("C4 states the set_scopes request and answer, and the receiver's hello with
   assert.ok(C4.includes("`" + JSON.stringify({ ...helloV.hello, version: "<manifest version>" }) + "`"), "C4 shows the hello");
   // The feature act: the act of the stored sign-ins (board ab-v16.97.3); the feature fetch: PageFetch's fetch window (board ab-v16.102);
   // the feature blanket: a local scope's "*" (board ab-4wh.2).
-  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage"]);
+  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes"]);
   assert.deepEqual(helloV.hello.channels, CHANNELS);
   assert.ok(C4.includes("`test/vectors/hello.json`") && C4.includes("`test/vectors/scopes.json`"), "C4 names the vectors");
 });
@@ -1999,7 +2000,7 @@ test("C4 states the act's three requests with their shapes, their checks in orde
     "The shared vector: `test/vectors/act.json`",
   ]) assert.ok(says(act, s), `C4 says: ${s}`);
   assert.ok(says(C4, "The act's caller waits 10 s for `act_rules`, `act_cookies` and `act_end`, and 10 s for `pay_cookies_copy` and `pay_merchant_block`."));
-  assert.ok(says(C4, "(`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the card payment's pay act requests, below, a local scope's `\"*\"` of the blanket profile, below, the repo shape of the repo profiles, below, and the storage export, below)"));
+  assert.ok(says(C4, "(`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the card payment's pay act requests, below, a local scope's `\"*\"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, and a remote scope's `\"*\"` in the repo shape, below)"));
   for (const e of actV.errors.main) assert.ok(act.includes("`" + e + "`"), `C4 names the error ${e}`);
   assert.deepEqual(actV.features, helloV.hello.features);
 });
@@ -2362,7 +2363,7 @@ test("the secure card checkout's pay act: C4's two requests, the feature pay, an
     "the act's caller ends the act at that error.",
     "reads no store of the default context for the act (the one exception is `pay_cookies_copy`, below, which answers no value)",
   ]) assert.ok(says(C4, t), t);
-  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage"]'));
+  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes"]'));
   assert.ok(says(C5, "Rule 90, the card payment's merchant rule (the secure card checkout; C4, `pay_merchant_block`): session rule id 90, priority 4"));
   assert.ok(says(C5, "rule 90 also blocks the merchant's requests of a worker of the act's own context: a stated limit."));
 });
@@ -2399,8 +2400,8 @@ test("the blanket profile (board ab-4wh): C4's part states the feature blanket, 
     'The shared vectors: `test/vectors/scopes.json` holds objects with `"*"` (also a remote scope\'s) and a sweep with `"*"`, and `test/vectors/hello.json` the feature.',
   ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
   // The receiver 0.3.16 (board ab-4wh.2): the hello line and its vector hold the feature; the old texts of T1 are gone.
-  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage"]') && says(C4, 'a local scope\'s `"*"` of the blanket profile, below, the repo shape of the repo profiles, below, and the storage export, below);'));
-  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage"]);
+  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes"]') && says(C4, 'a local scope\'s `"*"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, and a remote scope\'s `"*"` in the repo shape, below);'));
+  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes"]);
   for (const old of ["get it with the receiver 0.3.16 (board ab-4wh.2)", "and C5 gets its rule with that build", "as a list's frame rule loads them", "board ab-4wh.2 adds the objects with"]) assert.ok(!says(C4, old), `the old text is gone: ${old}`);
   // C5 states the public rules with the code's values.
   for (const t of [
@@ -2437,15 +2438,21 @@ test("the repo profiles: C4's part states the feature repo_scopes, the repo shap
   for (const s of [
     "From stage 3 only agent-browser's service sends this shape, and only on a repo profile's link; the daemon never sends it.",
     'A receiver with this part has the feature `"repo_scopes"` in its hello\'s `features`. The hello line above and `test/vectors/hello.json` hold it.',
-    'Only a receiver whose hello has the feature `repo_scopes` takes it: a `set_scopes` with `lists` an empty object, `default` `null`, `operator` `"*"`, one local scope or more, each with `"*"`, and a good `exclude` (the blanket profile, above).',
-    'Each scope of the object is a local scope with `"*"` (the receiver\'s call, the smallest rule that C11 allows): an object that also holds a remote scope, a scope with `null` or a list name, or a name that matches neither of C11\'s patterns has no repo shape.',
+    'Only a receiver whose hello has the feature `repo_scopes` takes it: a `set_scopes` with `lists` an empty object, `default` `null`, `operator` `"*"`, one scope or more, each with `"*"`, and a good `exclude` (the blanket profile, above).',
+    'Each scope of the object is a local scope with `"*"` (the receiver\'s call, the smallest rule that C11 allows) or, with the feature `travel_scopes`, a remote scope with `"*"` (a travel\'s link: agent-browser `docs/contracts/C12.md`, the travel). An object that holds a scope with `null` or a list name, or a name that matches neither of C11\'s patterns, has no repo shape; without the feature, neither has an object that also holds a remote scope.',
+    'The feature `travel_scopes`. A receiver whose repo shape also takes a remote scope with `"*"` (below) has the feature `"travel_scopes"` in its hello\'s `features`. The hello line above and `test/vectors/hello.json` hold it.',
+    'A receiver without it gives an object that holds a remote scope no repo shape, so each `"*"` of that object counts 1 in `refused` and applies as `null` (it fails closed).',
+    'for example a remote scope\'s `"*"` in a blanket-shaped object, or a `"*"` in an object with a list',
     'The receiver applies C4\'s rule of `"*"` to each of those scopes (the public host class minus `exclude`), with no count in `refused`, and its check of a content setting\'s host takes a host of the class (C10, `contentDetails`).',
     'Every other `"*"` stays as C4 says: outside the blanket shape and the repo shape, it counts 1 in `refused` and applies as `null`',
     "The blanket shape stays as the blanket profile says.",
     'C5\'s public rules hold for each `"*"` scope: two allow rules of its own, and one block rule 91 for the tabs of all of them and the other tabs that C5 names.',
-    'The shared vectors: `test/vectors/scopes.json` holds a repo-shaped object, three objects that fail closed (one more scope with `null`, a remote scope\'s `"*"`, no `exclude`), and the sweep of one of two `"*"` scopes, and `test/vectors/hello.json` the feature.',
+    'The shared vectors: `test/vectors/scopes.json` holds a repo-shaped object, two with remote scopes (one beside a local scope, one of remote scopes only: the feature `travel_scopes`), four objects that fail closed (one more scope with `null`, a remote scope with a list name, a remote scope with `null`, no `exclude`), and the sweep of one of two `"*"` scopes, and `test/vectors/hello.json` the features.',
   ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
   assert.ok(says(C4, "The repo profiles (below) add one more shape, for a receiver with the feature `repo_scopes`."));
+  for (const old of ["an object that also holds a remote scope, a scope with `null` or a list name", "one local scope or more, each with `\"*\"`", "a remote scope's `\"*\"`, no `exclude`"]) {
+    assert.ok(!says(C4, old), `the old words of the repo shape are gone: ${old}`);
+  }
   for (const t of [
     'Rule 91 is one rule, also when several scopes have `"*"` (a repo-shaped `set_scopes`: C4, the repo profiles): its pattern comes only from the object\'s `exclude`, which is one for each `set_scopes`. It comes with the first tab of a `"*"` scope and goes at the first rule update that leaves it no tab.',
     'Each `"*"` scope keeps its own two allow rules, with its own ids of the scope rules.',
