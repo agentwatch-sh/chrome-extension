@@ -583,9 +583,10 @@ function kindFits(kind, a) {
     case "contentType": return bridge.contentTypes.includes(a);
     case "scope": return typeof a === "string" && SCOPE.test(a);
     case "newTab":
-      return isObj(a) && onlyKeys(a, ["url", "active", "windowId", "index"]) && newUrl(a.url) &&
+      // openerTabId: only the job's background tab (C10, the job window; receiver 0.3.25).
+      return isObj(a) && onlyKeys(a, ["url", "active", "windowId", "index", "openerTabId"]) && newUrl(a.url) &&
         (!Object.hasOwn(a, "active") || typeof a.active === "boolean") &&
-        ["windowId", "index"].every((k) => !Object.hasOwn(a, k) || (int(a[k]) && a[k] >= 0));
+        ["windowId", "index", "openerTabId"].every((k) => !Object.hasOwn(a, k) || (int(a[k]) && a[k] >= 0));
     case "tabUpdate": return isObj(a) && onlyKeys(a, ["active"]) && typeof a.active === "boolean";
     case "newWindow":
       return isObj(a) && onlyKeys(a, ["url", "focused", "left", "top", "width", "height", "state", "incognito"]) && newUrl(a.url) &&
@@ -2425,7 +2426,7 @@ test("C10 states the job window: the mark and the pair rule, the steps of window
   assert.ok(at > 0, "C10 has the part");
   const part = all.slice(at, all.indexOf("**Removals and the last window", at));
   for (const s of [
-    "`windows.create` with `[createData, scope, \"job\"]`, where `createData` has `url` `about:blank`, `incognito` `true` (the pair rule, above) and `focused` `false`, and on a Mac also `state` `minimized`",
+    "`windows.create` with `[createData, scope, \"job\"]`, where `createData` has `url` `about:blank` and `incognito` `true` (the pair rule, above); on Linux also `focused` `false`; on a Mac also `state` `minimized`, with `focused` `false` or with no `focused` (agent-browser C11, the job window on the Mac;",
     "The receiver gives Chrome `createData` as it came.",
     "1. checks the scope: `no list for this scope`, as for any new window;",
     "2. asks Chrome whether it allows the receiver in incognito (`chrome.extension.isAllowedIncognitoAccess`, its first chrome call): else `not allowed in incognito`, and no window opens;",
@@ -2496,6 +2497,39 @@ test("C10 states the job window: the mark and the pair rule, the steps of window
   assert.ok(!manifest.permissions.includes("history"));
   assert.equal(manifest.incognito, "spanning");
   assert.deepEqual(jobV.erase.chrome, ["downloads.erase", [{ id: jobV.erase.req.args[0] }]]);
+});
+
+// ---- the job window on a Mac (agent-browser's design note, section 12: the Mac measurement and its fix; receiver
+// 0.3.25). The receiver's code and the vector's new error follow with the receiver's build. ----
+
+test("C10 states the job window on a Mac: the createData on each box, step 7's check and minimize with its error, the job's background tab, the minimize of a page's new window that reaches Chrome, and newTab's openerTabId", () => {
+  const all = flat(C10);
+  const at = all.indexOf("**The job window.**");
+  const part = all.slice(at, all.indexOf("**Removals and the last window", at));
+  for (const s of [
+    "on Linux also `focused` `false`; on a Mac also `state` `minimized`, with `focused` `false` or with no `focused` (agent-browser C11, the job window on the Mac; the design, sections 4 and 12: a minimized window shows its page as hidden, as a background tab does). The receiver gives Chrome `createData` as it came.",
+    "7. on a Mac only (`chrome.runtime.getPlatformInfo`, as for no window rule on a Mac, below; receiver 0.3.25), before the answer of step 6: reads the window (`chrome.windows.get`).",
+    "When its `state` is not `minimized`, it calls `chrome.windows.update(<windowId>, {\"state\":\"minimized\"})`, reads the window again, and logs one line with the state that it read first and no URL.",
+    "When the state is still not `minimized`, or a read or the update fails, the job window ends as in step 6, and the op answers `job window not minimized`. Else the op answers the window of the last read.",
+    "So this step is the receiver's own check of each job window on a Mac, whatever the `createData`.",
+    "- The job's background tab (receiver 0.3.25; agent-browser C11, the job page's new windows on the Mac).",
+    "`{\"url\":\"about:blank\",\"active\":false,\"windowId\":<job window>,\"openerTabId\":<job tab>}`, `openerTabId` names a job tab in that job window, and `scope` is that job tab's scope, passes: the receiver calls `chrome.tabs.create(newTab)`.",
+    "The new tab is a job popup: the map gives it the job's scope, the copy gets its key `jobtab:<id>`, and the eager attach takes it, as it takes an incognito tab whose `openerTabId` is a job tab.",
+    "Each other `tabs.create` with the `windowId` of a job window (`active` `true` or absent, another `url`, no `openerTabId`, an `openerTabId` that is no job tab of that window, or another scope) gets `not an agent window`, with no chrome call.",
+    "agent-browser's relay sends this call on a Mac only.",
+    "- A page's new window that reaches Chrome on a Mac (receiver 0.3.25; the second line of agent-browser C11, the job page's new windows on the Mac).",
+    "the receiver minimizes that tab's window and each job window (`chrome.windows.update` with `{\"state\":\"minimized\"}`; a failure is logged with no URL, and no op waits for it).",
+    "It only undoes: Chrome showed that tab or window with an activation first",
+    "The tab stays a job popup. On Linux the receiver does not do it.",
+    "`tabs.create` with its `windowId` (but the job's background tab, below), get `not an agent window` (the tab checks, above).",
+  ]) assert.ok(says(part, s), `C10 says: ${s}`);
+  for (const s of [
+    "`newTab` (`tabs.create`): an object with `url`, and at most `active` (a boolean), `windowId`, `index` and `openerTabId` (ids). `url` is `about:blank`. `openerTabId` passes only in the job's background tab (the job window, below).",
+    "`tabs.create` with the `windowId` of one, get `not an agent window`, with no chrome call (but the job's background tab: the job window, below);",
+  ]) assert.ok(says(C10, s), `C10 says: ${s}`);
+  assert.ok(!says(C10, "and `focused` `false`, and on a Mac also `state` `minimized`"), "the old createData sentence is gone");
+  assert.ok(kindFits("newTab", { url: "about:blank", active: false, windowId: 5, openerTabId: 7 }), "newTab takes openerTabId");
+  assert.ok(!kindFits("newTab", { url: "about:blank", openerTabId: "7" }), "openerTabId is an id");
 });
 
 test("the secure card checkout's pay act: C4's two requests, the feature pay, and C5's rule 90", () => {
