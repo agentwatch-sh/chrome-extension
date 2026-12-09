@@ -1969,8 +1969,9 @@ first document request of a new tab (below).
   - `contentType`: one of `location`, `notifications`, `camera`, `microphone`, `clipboard`,
     `automaticDownloads`.
   - `scope`: a scope of C11, local or remote (C11's two patterns).
-  - `newTab` (`tabs.create`): an object with `url`, and at most `active` (a boolean), `windowId` and
-    `index` (ids). `url` is `about:blank`.
+  - `newTab` (`tabs.create`): an object with `url`, and at most `active` (a boolean), `windowId`,
+    `index` and `openerTabId` (ids). `url` is `about:blank`. `openerTabId` passes only in the job's
+    background tab (the job window, below).
   - `tabUpdate` (`tabs.update`): exactly `{"active":<boolean>}`. A navigation is `Page.navigate`.
   - `newWindow` (`windows.create`): an object with `url` (`about:blank`, one string), and at most
     `focused` (a boolean), `left`, `top`, `width`, `height` (integers), `state` and `incognito`
@@ -2059,7 +2060,8 @@ first document request of a new tab (below).
     `downloads.cancel` of one gets `not an agent download`, with no cancel (it reads the download first
     with `downloads.search`), except a job's download while a job tab is open and no act tab and no fetch
     tab is (the job window, below). `windows.update` of an act window, a fetch window or a job window, and
-    `tabs.create` with the `windowId` of one, get `not an agent window`, with no chrome call; for any other window
+    `tabs.create` with the `windowId` of one, get `not an agent window`, with no chrome call (but the job's
+    background tab: the job window, below); for any other window
     the receiver reads the window first (`windows.get`), and an incognito window (an act popup's, the
     operator's) gets `not an agent window` too, with no `windows.update` and no `tabs.create`.
 
@@ -3215,10 +3217,11 @@ storage, Cache Storage, service worker, `BroadcastChannel`, HTTP cache or histor
 drops it when its last incognito window closes. So the job's pages leave no history row, no download row and no
 session entry in the agent profile (the design, section 3: its Linux test and its re-check run confirm it).
 
-- `windows.create` with `[createData, scope, "job"]`, where `createData` has `url` `about:blank`, `incognito` `true`
-  (the pair rule, above) and `focused` `false`, and on a Mac also `state` `minimized` (the design, section 4: a
-  minimized window shows its page as hidden, as a background tab does). The receiver gives Chrome `createData` as it
-  came. `scope` is the job's scope, `jobs/<kind>` (agent-browser C13). The receiver:
+- `windows.create` with `[createData, scope, "job"]`, where `createData` has `url` `about:blank` and `incognito` `true`
+  (the pair rule, above); on Linux also `focused` `false`; on a Mac also `state` `minimized`, with `focused` `false`
+  or with no `focused` (agent-browser C11, the job window on the Mac; the design, sections 4 and 12: a minimized
+  window shows its page as hidden, as a background tab does). The receiver gives Chrome `createData` as it came.
+  `scope` is the job's scope, `jobs/<kind>` (agent-browser C13). The receiver:
   1. checks the scope: `no list for this scope`, as for any new window;
   2. asks Chrome whether it allows the receiver in incognito (`chrome.extension.isAllowedIncognitoAccess`, its first
      chrome call): else `not allowed in incognito`, and no window opens;
@@ -3238,6 +3241,15 @@ session entry in the agent profile (the design, section 3: its Linux test and it
      and the op answers the error. When a sweep takes the scope's list during the op, it ends and the op answers `no
      list for this scope`. When a link change comes during the op, it ends too. The key `job:opening` leaves the copy
      when the op ends.
+  7. on a Mac only (`chrome.runtime.getPlatformInfo`, as for no window rule on a Mac, below; receiver 0.3.25), before
+     the answer of step 6: reads the window (`chrome.windows.get`). When its `state` is not `minimized`, it calls
+     `chrome.windows.update(<windowId>, {"state":"minimized"})`, reads the window again, and logs one line with the
+     state that it read first and no URL. When the state is still not `minimized`, or a read or the update fails, the
+     job window ends as in step 6, and the op answers `job window not minimized`. Else the op answers the window of the
+     last read. Chromium 158 shows the window of a create with `focused` `false` through `ShowInactive()`, which
+     ignores `state`, and it sets each new window's state to normal when Chrome runs with `--window-position` or
+     `--window-size` (the design, section 12). So this step is the receiver's own check of each job window on a Mac,
+     whatever the `createData`. While the window is normal it is on the screen with no focus, until the minimize ends.
 - The job tab is an agent tab of the job's scope in a private window. It is in the map with that scope, as a tab of
   `tabs.create` is: its scope rule (C5: the kind's sites; no rule 78), the guard and `blocked` (C5),
   `bridge.tabScopes`, and the eager attach with its hold (the hold, above) hold for it as for an agent tab of the
@@ -3258,11 +3270,32 @@ session entry in the agent profile (the design, section 3: its Linux test and it
   selects a job tab, or closes the job window's first tab (the tab of `windows.create`, or the added tab of its
   `tabs.onReplaced`): `tabs.update` of a job tab, and `tabs.remove` of the first tab and a client's `Page.close` on
   its own session, get `not an agent tab`; `windows.update` of a job window or of a job popup's window, and a
-  `tabs.create` with its `windowId`, get `not an agent window` (the tab checks, above). Only `job_end` closes the
-  first tab, and with it the job window. A job popup, also one in the job window, closes by `tabs.remove` or by a
-  client's `Page.close` on its own session, as an agent tab does: the job closes a popup whose `Fetch` or auto-attach
-  failed (agent-browser C13). On a Mac that close has no window rule (below). `debugger.attach` and the other
-  commands of the job's own session go as for an agent tab.
+  `tabs.create` with its `windowId` (but the job's background tab, below), get `not an agent window` (the tab checks,
+  above). Only `job_end` closes the first tab, and with it the job window. A job popup, also one in the job window,
+  closes by `tabs.remove` or by a client's `Page.close` on its own session, as an agent tab does: the job closes a
+  popup whose `Fetch` or auto-attach failed (agent-browser C13). On a Mac that close has no window rule (below).
+  `debugger.attach` and the other commands of the job's own session go as for an agent tab.
+- The job's background tab (receiver 0.3.25; agent-browser C11, the job page's new windows on the Mac). `tabs.create`
+  with `[newTab, scope]`, where `newTab` is
+  `{"url":"about:blank","active":false,"windowId":<job window>,"openerTabId":<job tab>}`, `openerTabId` names a job tab
+  in that job window, and `scope` is that job tab's scope, passes: the receiver calls `chrome.tabs.create(newTab)`.
+  The new tab is a job popup: the map gives it the job's scope, the copy gets its key `jobtab:<id>`, and the eager
+  attach takes it, as it takes an incognito tab whose `openerTabId` is a job tab. The op answers the `Tab` when the
+  tab's scope rule is in force and its key is in the copy, as for any `tabs.create`. Each other `tabs.create` with the
+  `windowId` of a job window (`active` `true` or absent, another `url`, no `openerTabId`, an `openerTabId` that is no
+  job tab of that window, or another scope) gets `not an agent window`, with no chrome call. `chrome.tabs.create` with
+  `active` `false` adds a background tab and shows no window (Chromium 158, `OpenTabHelper::OpenTab`: the disposition
+  `kNewBackgroundTab`, no user gesture and no window action), so on a Mac the tab takes no focus and Chrome does not
+  come to the front. The receiver gives the same answer on each box; agent-browser's relay sends this call on a Mac
+  only.
+- A page's new window that reaches Chrome on a Mac (receiver 0.3.25; the second line of agent-browser C11, the job
+  page's new windows on the Mac). On a Mac, when the eager attach takes an incognito tab whose `openerTabId` is a job
+  tab and that no `tabs.create` of the job's background tab opened, the receiver minimizes that tab's window and each
+  job window (`chrome.windows.update` with `{"state":"minimized"}`; a failure is logged with no URL, and no op waits
+  for it). It only undoes: Chrome showed that tab or window with an activation first (Chromium 158:
+  `ScopedBrowserShower`, `BrowserView::Show`), and no call gives the front back (`NativeWidgetMac::Deactivate` is not
+  implemented, so `windows.update` with `{"focused":false}` does nothing there). The tab stays a job popup. On Linux
+  the receiver does not do it.
 - The downloads ops on a job's items. While a job tab is open and no act tab and no fetch tab is, `downloads.search`
   gives the incognito items too, and `downloads.cancel` takes them: C11's rule removes Chrome's copy of the job's
   file through its item, as before the job window. Before and after, both leave each incognito item out, as above.
@@ -3315,7 +3348,8 @@ session entry in the agent profile (the design, section 3: its Linux test and it
 - What the receiver still gives the relay of a job tab is what it gives of any agent tab: its events, the events of
   its downloads and the answers of the reads.
 - The vector: `test/vectors/job.json`, with C4's `job_cookies` and `job_end`, the downloads ops on a job's items and
-  `downloads.erase`.
+  `downloads.erase`. From receiver 0.3.25 it also holds step 7's error `job window not minimized` and the job's
+  background tab, with the receiver's build.
 
 **Removals and the last window (board ab-v16.41).** In the per-scope build the receiver keeps the
 browser's last window for every close that it makes or that the relay asks for (the orphan-tabs
