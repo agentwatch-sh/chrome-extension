@@ -35,7 +35,7 @@
 //   late, closes every incognito tab, so no job window stays unknown.
 //
 // No log line holds a cookie, a URL, a host or a value of the page.
-import { ANOTHER_PRIVATE, BAD_REQUEST, NO_INCOGNITO, copyDefaultCookies, isPayDomain, offTheRecordHeld } from "./act.js";
+import { ANOTHER_PRIVATE, BAD_REQUEST, NO_INCOGNITO, NOT_AGENT_WINDOW, copyDefaultCookies, isPayDomain, offTheRecordHeld } from "./act.js";
 import { call } from "./attach.js";
 import { listCovers } from "./scopes.js";
 
@@ -50,6 +50,8 @@ const TAB_KEY = /^jobtab:(0|[1-9][0-9]{0,15})$/;
 // The error texts of the job's requests on channel main (C4).
 export const NOT_JOB_TAB = "not a job tab";
 export const JOB_NOT_CLOSED = "job not closed";
+// Step 7 of the job window on a Mac (C10; receiver 0.3.25).
+export const JOB_NOT_MINIMIZED = "job window not minimized";
 
 export class JobWindow {
   #r; // the Receiver: chrome, map, removals, serial, listName, rules, orphanClose
@@ -70,6 +72,12 @@ export class JobWindow {
   // A job window that no key names may be open: the copy holds job:opening,
   // or the start's read of the copy failed or came late.
   #unknown = false;
+  // openerTabId -> running background tab creates. Chrome fires
+  // tabs.onCreated before tabs.create answers, so created() must adopt the
+  // tab then, or the eager attach's last check drops it.
+  #bgPending = new Map();
+  #bgTabs = new Map();
+  #windowOf = new Map();
 
   constructor(receiver) {
     this.#r = receiver;
@@ -139,6 +147,73 @@ export class JobWindow {
   tabRemoved(tabId) {
     this.#eager.delete(tabId);
     this.#firsts.delete(tabId);
+    this.#bgTabs.delete(tabId);
+    this.#windowOf.delete(tabId);
+  }
+
+  // ---- the job's background tab and the second line (C10; receiver 0.3.25) ----
+
+  backgroundFits(props, scope) {
+    const map = this.#r.map;
+    if (!props || props.active !== false || props.url !== "about:blank") return false;
+    if (!Number.isInteger(props.windowId) || !this.#windows.has(props.windowId)) return false;
+    const opener = props.openerTabId;
+    return Number.isInteger(opener) && map.isJob(opener) && map.scopeOf(opener) === scope && this.#windowOf.get(opener) === props.windowId;
+  }
+
+  backgroundTab(props, scope) {
+    const r = this.#r;
+    if (!this.backgroundFits(props, scope)) return Promise.reject(new Error(NOT_AGENT_WINDOW));
+    const opener = props.openerTabId;
+    this.#bgPending.set(opener, (this.#bgPending.get(opener) ?? 0) + 1);
+    const done = () => {
+      const n = (this.#bgPending.get(opener) ?? 1) - 1;
+      if (n > 0) this.#bgPending.set(opener, n);
+      else this.#bgPending.delete(opener);
+    };
+    return call(() => this.#chrome.tabs.create(props)).then(async (tab) => {
+      done();
+      if (!tab || !Number.isInteger(tab.id)) throw new Error(NOT_AGENT_WINDOW);
+      const got = this.#bgTabs.get(tab.id) ?? this.#adoptBackground(tab, opener);
+      if (!got || !got.job) {
+        if (!r.map.isGone(tab.id)) r.orphanClose(tab.id);
+        throw new Error(NOT_AGENT_WINDOW);
+      }
+      await got.ruled;
+      return tab;
+    }, (e) => {
+      done();
+      throw e;
+    });
+  }
+
+  #adoptBackground(tab, opener) {
+    const got = this.#r.adoptTab(tab.id, this.#r.map.opener(opener));
+    this.#bgTabs.set(tab.id, got);
+    if (Number.isInteger(tab.windowId)) this.#windowOf.set(tab.id, tab.windowId);
+    return got;
+  }
+
+  // Runs before the eager attach's listener. The minimize is an undo only:
+  // Chrome already activated itself when it showed the page's new window, and
+  // no extension call gives the front back on a Mac.
+  created(tab) {
+    if (!tab || !Number.isInteger(tab.id) || tab.incognito !== true || !Number.isInteger(tab.openerTabId)) return;
+    const opener = tab.openerTabId;
+    if (this.#bgPending.has(opener) && this.#windows.has(tab.windowId) && !this.#bgTabs.has(tab.id)) {
+      this.#adoptBackground(tab, opener);
+      return;
+    }
+    if (this.#bgTabs.has(tab.id) || !this.#r.map.wasJob(opener)) return;
+    if (Number.isInteger(tab.windowId)) this.#windowOf.set(tab.id, tab.windowId);
+    void this.#r.isMac().then((mac) => {
+      if (!mac) return;
+      const ids = new Set(this.#windows);
+      if (Number.isInteger(tab.windowId)) ids.add(tab.windowId);
+      for (const id of ids) {
+        void call(() => this.#chrome.windows.update(id, { state: "minimized" })).catch(() => console.warn("agentwatch receiver: a window of a job was not minimized"));
+      }
+    });
   }
 
   // tabs.onReplaced: the tab that replaces a job window's first tab is its first tab.
@@ -229,6 +304,7 @@ export class JobWindow {
     r.map.set(tab.id, scope);
     r.map.addJob(tab.id);
     this.#firsts.add(tab.id);
+    this.#windowOf.set(tab.id, win.id);
     opened();
     const ruled = r.rules.replaceLists([r.listName(scope)]);
     const [a, b] = await Promise.allSettled([ruled, keyed]);
@@ -242,7 +318,32 @@ export class JobWindow {
       await this.#end().catch(() => {});
       throw new Error("detached");
     }
-    return win;
+    return (await r.isMac()) ? this.#minimized(win) : win;
+  }
+
+  // Chrome 158 shows the window of a create with focused false through
+  // ShowInactive(), which ignores state, and --window-size or
+  // --window-position sets each new window normal: createData alone does not
+  // give a minimized window on a Mac (agent-browser's design note, 12).
+  async #minimized(win) {
+    const c = this.#chrome;
+    let read = null;
+    try {
+      read = await call(() => c.windows.get(win.id, { populate: true }));
+      if (!read || read.state !== "minimized") {
+        const first = read && typeof read.state === "string" ? read.state : "unknown";
+        console.warn(`agentwatch receiver: the job window opened ${first}; the receiver minimizes it`);
+        await call(() => c.windows.update(win.id, { state: "minimized" }));
+        read = await call(() => c.windows.get(win.id, { populate: true }));
+      }
+    } catch {
+      read = null;
+    }
+    if (!read || read.state !== "minimized") {
+      await this.#end().catch(() => {});
+      throw new Error(JOB_NOT_MINIMIZED);
+    }
+    return read;
   }
 
   // ---- the requests of channel main (C4) ----

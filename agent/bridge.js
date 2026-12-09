@@ -86,8 +86,8 @@ const KINDS = {
   contentType: (a) => CONTENT_TYPES.includes(a),
   scope: isScope,
   newTab: (a) =>
-    isObj(a) && onlyKeys(a, ["url", "active", "windowId", "index"]) && isNewUrl(a.url) &&
-    optional(a, "active", isBool) && optional(a, "windowId", isId) && optional(a, "index", isId),
+    isObj(a) && onlyKeys(a, ["url", "active", "windowId", "index", "openerTabId"]) && isNewUrl(a.url) &&
+    optional(a, "active", isBool) && optional(a, "windowId", isId) && optional(a, "index", isId) && optional(a, "openerTabId", isId),
   tabUpdate: (a) => isObj(a) && onlyKeys(a, ["active"]) && isBool(a.active),
   // An act window's, a fetch window's and a job window's createData has incognito true (the pair rule of windows.create).
   newWindow: (a) =>
@@ -142,7 +142,14 @@ const commandTab = (c, [target, method]) =>
 // no op moves or resizes one (the service moves it outside the screen at the
 // X level, and a job window stays minimized on a Mac).
 const serviceWindow = (c, windowId) => c.r.act.isWindow(windowId) || c.r.fetchWindow.isWindow(windowId) || c.r.job.isWindow(windowId);
-const newTabWindow = (c, [props]) => (Object.hasOwn(props, "windowId") && serviceWindow(c, props.windowId) ? NOT_AGENT_WINDOW : null);
+// The job's background tab (C10, the job window; receiver 0.3.25): into a job
+// window, and with an openerTabId anywhere, only its exact shape passes.
+const newTabWindow = (c, [props, scope]) => {
+  if (Object.hasOwn(props, "openerTabId") || (Object.hasOwn(props, "windowId") && c.r.job.isWindow(props.windowId))) {
+    return c.r.job.backgroundFits(props, scope) ? null : NOT_AGENT_WINDOW;
+  }
+  return Object.hasOwn(props, "windowId") && serviceWindow(c, props.windowId) ? NOT_AGENT_WINDOW : null;
+};
 const agentWindow = (c, [windowId]) => (serviceWindow(c, windowId) ? NOT_AGENT_WINDOW : null);
 // An incognito tab is no agent tab, except an act tab, a fetch tab or a job
 // tab (the service's own sessions attach it): all incognito tabs share one
@@ -217,7 +224,8 @@ export const OPS = Object.freeze({
     (c, [target, method, params], o) => sendCommand(c, o, target, method, params), { tab: commandTab, wait: WAIT_MAX_MS }),
   "debugger.getTargets": op([], 0, (c) => c.chrome.debugger.getTargets()),
   "tabs.create": op(["newTab", "scope"], 2, (c, [props, scope]) =>
-    c.r.createTab(scope, () => c.r.newTab(props), (tab) => tab && tab.id), { tab: newTabWindow }),
+    (Object.hasOwn(props, "openerTabId") ? c.r.job.backgroundTab(props, scope)
+      : c.r.createTab(scope, () => c.r.newTab(props), (tab) => tab && tab.id)), { tab: newTabWindow }),
   "tabs.get": op(["id"], 1, (c, [tabId]) => c.chrome.tabs.get(tabId)),
   "tabs.query": op(["object"], 1, (c, [info]) => c.chrome.tabs.query(info)),
   // A read of the tab first: an incognito tab that the map does not know (a start whose read failed) is

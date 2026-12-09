@@ -399,6 +399,7 @@ export class Receiver {
     c.tabs.onCreated.addListener((tab) => {
       this.map.noteTab(tab);
       this.popups.noteCreated(tab);
+      this.job.created(tab);
       if (!tab || !Number.isInteger(tab.id) || tab.incognito === true || !startsAtNewTab(tab)) return;
       const id = tab.id;
       if (this.popups.has(id) || this.map.has(id) || this.map.isOrphan(id) || this.map.isGone(id) || this.att.isRestoreTab(id)) return;

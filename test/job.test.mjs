@@ -390,17 +390,16 @@ test("the guard acts on a job tab as on an agent tab: a host off its list gets a
 });
 
 test("on a Mac a job's closes have no window rule: with the job window as Chrome's only window, job_end and a job popup's close open no window; on Linux the rule stays", async () => {
-  const mac = (f) => {
-    f.impl["runtime.getPlatformInfo"] = async () => ({ os: "mac", arch: "arm64" });
-  };
+  // Step 7 (receiver 0.3.25) reads the window: Chrome minimized it at its show (shape A).
+  const mac = (f) => macWindows(f, { firstState: "minimized" });
   const s = await setup({ tabs: [], beforeStart: mac });
-  await s.openJob();
+  assert.deepEqual(await s.ask(V.macShapeA.req), V.macShapeA.res);
   await s.popup(72, JOB_TAB);
   assert.equal((await s.ask({ id: "rm72", op: "tabs.remove", args: [72] })).ok, true);
   assert.ok(!s.f.tabs_.some((t) => t.id === 72));
   assert.deepEqual(await s.main(V.endReq), V.endRes);
   assert.deepEqual(s.f.tabs_, [], "Chrome keeps running with no window");
-  assert.deepEqual(s.f.callsTo("windows.create"), [V.jobWindow.chrome[1]], "no window but the job's");
+  assert.deepEqual(s.f.callsTo("windows.create"), [V.macShapeA.chrome[0][1]], "no window but the job's");
   assert.equal(s.f.callsTo("tabs.create").length, 0);
   // Linux: the window rule opens a window of the default context first, at the popup's close and at job_end.
   const l = await setup({ tabs: [] });
@@ -731,4 +730,116 @@ test("the hello names the feature job, and job_cookies and job_end are ops of ch
   const s = await setup();
   const hello = s.port().posted.find((m) => m.t === "hello");
   assert.ok(hello.features.includes("job"));
+});
+
+// ---- the job window on a Mac (receiver 0.3.25; agent-browser's design note, section 12) ----
+
+// A Mac: the platform's read, and windows.get and windows.update of the job window with a state that Chrome keeps
+// (firstState at the create; update sets it). `stuck` keeps the state; `getFails` and `updateFails` fail those calls.
+function macWindows(f, { firstState = "normal", stuck = false, getFails = false, updateFails = false } = {}) {
+  f.impl["runtime.getPlatformInfo"] = async () => ({ os: "mac", arch: "arm64" });
+  f.winState_ = {};
+  const create = f.impl["windows.create"];
+  f.impl["windows.create"] = async (data) => {
+    const w = await create(data);
+    if (data.incognito === true) f.winState_[w.id] = firstState;
+    return w;
+  };
+  f.impl["windows.get"] = async (windowId, opts) => {
+    if (getFails) throw new Error("No window with id: " + windowId);
+    const w = structuredClone(WIN);
+    w.id = windowId;
+    w.state = f.winState_[windowId] ?? "normal";
+    if (!opts || opts.populate !== true) delete w.tabs;
+    return w;
+  };
+  f.impl["windows.update"] = async (windowId, info) => {
+    if (updateFails) throw new Error("update failed");
+    if (!stuck && info && info.state) f.winState_[windowId] = info.state;
+    return { id: windowId, ...info };
+  };
+}
+const macSetup = (o = {}, extra = {}) => setup({ ...extra, beforeStart: (f) => macWindows(f, o) });
+const winCalls = (f, mark) => callsSince(f, mark).filter(([p]) => ["windows.create", "windows.get", "windows.update"].includes(p));
+
+test("on a Mac, step 7: the receiver reads the job window after the create, minimizes a normal one and reads it again; the answer is the window of the last read", async () => {
+  const s = await macSetup();
+  const mark = s.f.calls.length;
+  assert.deepEqual(await s.ask(V.macCheck.req), V.macCheck.res);
+  assert.deepEqual(winCalls(s.f, mark), V.macCheck.chrome, "create, read, minimize, read again");
+  assert.equal(s.r.map.isJob(JOB_TAB), true, "the job tab stays");
+  assert.deepEqual(s.f.storage_.session, V.jobWindow.copy);
+});
+
+test("on a Mac with shape A the first read finds the window minimized: no update; on Linux there is no step 7", async () => {
+  const s = await macSetup({ firstState: "minimized" });
+  const mark = s.f.calls.length;
+  assert.deepEqual(await s.ask(V.macShapeA.req), V.macShapeA.res);
+  assert.deepEqual(winCalls(s.f, mark), V.macShapeA.chrome, "create and one read");
+  const l = await setup();
+  const at = l.f.calls.length;
+  assert.deepEqual(await l.ask(V.macWindow.req), V.macWindow.res, "Linux answers Chrome's window as before");
+  assert.deepEqual(winCalls(l.f, at).map(([p]) => p), ["windows.create"], "no read and no update on Linux");
+});
+
+test("on a Mac a window that stays normal, or a read or an update that fails, ends the job window: job window not minimized, and no job tab and no job key stay", async () => {
+  for (const o of [{ stuck: true }, { getFails: true }, { updateFails: true }]) {
+    const s = await macSetup(o);
+    assert.deepEqual(await s.ask(V.macNotMinimized.req), V.macNotMinimized.res, JSON.stringify(o));
+    assert.equal(s.r.map.isJob(JOB_TAB), false, "no job tab stays");
+    assert.ok(!s.f.tabs_.some((t) => t.id === JOB_TAB), "the job window's tab closed");
+    assert.deepEqual(jobKeys(s.f), [], "no job key stays");
+  }
+});
+
+test("the job's background tab: tabs.create into the job window with active false, about:blank and a job tab as openerTabId is a job popup (scope, bridge.tabScope, key jobtab:<id>, no key tab:<id>), attached eagerly", async () => {
+  const s = await setup();
+  assert.equal((await s.ask({ id: "eager", op: "bridge.attachNew", args: [true] })).ok, true);
+  await s.openJob();
+  // Chrome adds the tab and fires tabs.onCreated before the call answers.
+  s.f.impl["tabs.create"] = async (props) => {
+    const t = structuredClone(V.backgroundTab.res.data);
+    s.f.tabs_.push({ id: t.id, windowId: t.windowId, incognito: true, url: "about:blank", openerTabId: t.openerTabId });
+    s.f.targets_.push({ id: "T" + t.id, tabId: t.id, type: "page", attached: false });
+    s.f.chrome.tabs.onCreated.fire({ ...t });
+    assert.deepEqual(props, V.backgroundTab.chrome[1][0]);
+    return t;
+  };
+  const mark = s.f.calls.length;
+  assert.deepEqual(await s.ask(V.backgroundTab.req, 40), V.backgroundTab.res);
+  assert.deepEqual(s.f.callsTo("tabs.create").slice(-1), [V.backgroundTab.chrome[1]], "Chrome gets the props as they came");
+  assert.equal(s.r.map.scopeOf(73), V.scope);
+  assert.equal(s.r.map.isJob(73), true, "a job popup");
+  assert.deepEqual(s.r.map.list(), V.backgroundTab.tabScopes);
+  assert.deepEqual(s.f.storage_.session, V.backgroundTab.copy, "the key jobtab:73, no key tab:73");
+  assert.ok(callsSince(s.f, mark).some(([p, a]) => p === "debugger.attach" && a[0].tabId === 73), "attached eagerly");
+  assert.ok(!callsSince(s.f, mark).some(([p]) => p === "windows.update"), "no minimize: it is the job's own tab");
+  // job_end closes it with the job window.
+  assert.deepEqual(await s.main(V.endReq), { ...V.endRes, data: { closed: 2 } });
+});
+
+test("each other tabs.create into a job window, and an openerTabId anywhere else, gets not an agent window with no chrome call", async () => {
+  const s = await setup();
+  await s.openJob();
+  for (const v of V.backgroundTabErrors) {
+    const before = s.f.callsTo("tabs.create").length;
+    const res = await s.ask(v.req);
+    assert.deepEqual(res, { t: "res", ch: "bridge", id: v.req.id, ok: false, error: v.error }, v.note);
+    assert.equal(s.f.callsTo("tabs.create").length, before, `${v.note}: no chrome call`);
+  }
+});
+
+test("the second line on a Mac: a page's popup of a job tab that the receiver did not open minimizes its window and each job window; on Linux nothing", async () => {
+  const s = await macSetup({ firstState: "minimized" });
+  assert.deepEqual(await s.ask(V.macShapeA.req), V.macShapeA.res);
+  const mark = s.f.calls.length;
+  await s.popup(74, JOB_TAB, { windowId: 75 });
+  const updates = callsSince(s.f, mark).filter(([p]) => p === "windows.update").map(([, a]) => a);
+  assert.deepEqual(updates.sort((a, b) => a[0] - b[0]), [[70, { state: "minimized" }], [75, { state: "minimized" }]], "the popup's window and the job window");
+  assert.equal(s.r.map.isJob(74), true, "the tab stays a job popup");
+  const l = await setup();
+  await l.openJob();
+  const at = l.f.calls.length;
+  await l.popup(74, JOB_TAB, { windowId: 75 });
+  assert.ok(!callsSince(l.f, at).some(([p]) => p === "windows.update"), "Linux: no minimize");
 });
