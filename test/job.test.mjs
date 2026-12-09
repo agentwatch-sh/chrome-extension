@@ -843,3 +843,39 @@ test("the second line on a Mac: a page's popup of a job tab that the receiver di
   await l.popup(74, JOB_TAB, { windowId: 75 });
   assert.ok(!callsSince(l.f, at).some(([p]) => p === "windows.update"), "Linux: no minimize");
 });
+
+test("a replaced job tab and a replaced popup tab of the job window stay openers of the job's background tab: tabs.onReplaced moves the window of the removed tab to the added tab", async () => {
+  const s = await setup();
+  await s.openJob();
+  let next = 90;
+  s.f.impl["tabs.create"] = async (props) => {
+    const t = { id: next++, windowId: props.windowId, index: 1, active: false, incognito: true, openerTabId: props.openerTabId, url: "", pendingUrl: "about:blank", title: "", status: "loading" };
+    s.f.tabs_.push({ id: t.id, windowId: t.windowId, incognito: true, url: "about:blank", openerTabId: t.openerTabId });
+    s.f.targets_.push({ id: "T" + t.id, tabId: t.id, type: "page", attached: false });
+    s.f.chrome.tabs.onCreated.fire({ ...t });
+    return t;
+  };
+  const replace = async (added, removed) => {
+    s.f.tabs_ = s.f.tabs_.filter((t) => t.id !== removed);
+    s.f.tabs_.push({ id: added, windowId: WIN.id, incognito: true, url: "https://www.linkedin.com/feed/x" });
+    s.f.targets_.push({ id: "T" + added, tabId: added, type: "page", attached: false });
+    s.f.chrome.tabs.onReplaced.fire(added, removed);
+    await flush(16);
+  };
+  const background = (id, opener) => s.ask({ id, op: "tabs.create", args: [{ url: "about:blank", active: false, windowId: WIN.id, openerTabId: opener }, V.scope] }, 40);
+  // The job window's first tab, replaced (a prerender).
+  await replace(80, JOB_TAB);
+  assert.equal(s.r.map.isJob(80), true);
+  const a = await background("bg80", 80);
+  assert.equal(a.ok, true, `the added first tab is an opener: ${a.error}`);
+  assert.equal(s.r.map.isJob(a.data.id), true);
+  // A popup tab in the job window, replaced.
+  await s.popup(74, 80, { windowId: WIN.id });
+  assert.equal(s.r.map.isJob(74), true);
+  await replace(81, 74);
+  assert.equal(s.r.map.isJob(81), true);
+  const b = await background("bg81", 81);
+  assert.equal(b.ok, true, `the added popup tab is an opener: ${b.error}`);
+  // The removed tabs are no openers.
+  assert.equal((await background("bg74", 74)).error, "not an agent window");
+});

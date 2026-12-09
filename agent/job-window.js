@@ -219,6 +219,12 @@ export class JobWindow {
   // tabs.onReplaced: the tab that replaces a job window's first tab is its first tab.
   replaced(addedTabId, removedTabId) {
     if (this.#firsts.delete(removedTabId)) this.#firsts.add(addedTabId);
+    // Else a later background tab with the added tab as its opener answers not an agent window.
+    const w = this.#windowOf.get(removedTabId);
+    if (w !== undefined) {
+      this.#windowOf.delete(removedTabId);
+      this.#windowOf.set(addedTabId, w);
+    }
   }
 
   // A job popup: a client may close it (tabs.remove, a Page.close on its own
