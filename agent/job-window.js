@@ -52,6 +52,10 @@ export const NOT_JOB_TAB = "not a job tab";
 export const JOB_NOT_CLOSED = "job not closed";
 // Step 7 of the job window on a Mac (C10; receiver 0.3.25).
 export const JOB_NOT_MINIMIZED = "job window not minimized";
+// Step 7's reads after its update (C10; receiver 0.3.26): Chrome on a Mac can give normal for a window that macOS is
+// still minimizing (assumed, not measured).
+export const MINIMIZE_READ_MS = 100;
+export const MINIMIZE_READS = 20;
 
 export class JobWindow {
   #r; // the Receiver: chrome, map, removals, serial, listName, rules, orphanClose
@@ -333,19 +337,25 @@ export class JobWindow {
   // give a minimized window on a Mac (agent-browser's design note, 12).
   async #minimized(win) {
     const c = this.#chrome;
+    const get = () => call(() => c.windows.get(win.id, { populate: true }));
+    const minimized = (w) => !!w && w.state === "minimized";
     let read = null;
     try {
-      read = await call(() => c.windows.get(win.id, { populate: true }));
-      if (!read || read.state !== "minimized") {
+      read = await get();
+      if (!minimized(read)) {
         const first = read && typeof read.state === "string" ? read.state : "unknown";
         console.warn(`agentwatch receiver: the job window opened ${first}; the receiver minimizes it`);
         await call(() => c.windows.update(win.id, { state: "minimized" }));
-        read = await call(() => c.windows.get(win.id, { populate: true }));
+        read = await get();
+        for (let n = 1; n < MINIMIZE_READS && !minimized(read); n++) {
+          await new Promise((resolve) => this.#r.clock.setTimer(resolve, MINIMIZE_READ_MS));
+          read = await get();
+        }
       }
     } catch {
       read = null;
     }
-    if (!read || read.state !== "minimized") {
+    if (!minimized(read)) {
       await this.#end().catch(() => {});
       throw new Error(JOB_NOT_MINIMIZED);
     }
