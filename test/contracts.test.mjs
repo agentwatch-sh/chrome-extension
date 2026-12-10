@@ -2502,7 +2502,7 @@ test("C10 states the job window: the mark and the pair rule, the steps of window
 // ---- the job window on a Mac (agent-browser's design note, section 12: the Mac measurement and its fix; receiver
 // 0.3.25). The receiver's code and the vector's new error follow with the receiver's build. ----
 
-test("C10 states the job window on a Mac: the createData on each box, step 7's check and minimize with its error, the job's background tab, the minimize of a page's new window that reaches Chrome, and newTab's openerTabId", () => {
+test("C10 states the job window on a Mac: the createData on each box, step 7's check and minimize with its reads and its error, the job's background tab, the minimize of a page's new window that reaches Chrome, and newTab's openerTabId", () => {
   const all = flat(C10);
   const at = all.indexOf("**The job window.**");
   const part = all.slice(at, all.indexOf("**Removals and the last window", at));
@@ -2510,7 +2510,8 @@ test("C10 states the job window on a Mac: the createData on each box, step 7's c
     "on Linux also `focused` `false`; on a Mac also `state` `minimized`, with `focused` `false` or with no `focused` (agent-browser C11, the job window on the Mac; the design, sections 4 and 12: a minimized window shows its page as hidden, as a background tab does). The receiver gives Chrome `createData` as it came.",
     "7. on a Mac only (`chrome.runtime.getPlatformInfo`, as for no window rule on a Mac, below; receiver 0.3.25), before the answer of step 6: reads the window (`chrome.windows.get`).",
     "When its `state` is not `minimized`, it calls `chrome.windows.update(<windowId>, {\"state\":\"minimized\"})`, reads the window again, and logs one line with the state that it read first and no URL.",
-    "When the state is still not `minimized`, or a read or the update fails, the job window ends as in step 6, and the op answers `job window not minimized`. Else the op answers the window of the last read.",
+    "While a read after the update gives a `state` that is not `minimized`, it reads the window again 100 ms later, at most 20 reads after the update in all (receiver 0.3.26): Chrome on a Mac can give `normal` for a window that macOS is still minimizing",
+    "When the state is still not `minimized` after the last read, or a read or the update fails, the job window ends as in step 6, and the op answers `job window not minimized`. Else the op answers the window of the last read.",
     "So this step is the receiver's own check of each job window on a Mac, whatever the `createData`.",
     "- The job's background tab (receiver 0.3.25; agent-browser C11, the job page's new windows on the Mac).",
     "`{\"url\":\"about:blank\",\"active\":false,\"windowId\":<job window>,\"openerTabId\":<job tab>}`, `openerTabId` names a job tab in that job window, and `scope` is that job tab's scope, passes: the receiver calls `chrome.tabs.create(newTab)`.",
@@ -2528,6 +2529,7 @@ test("C10 states the job window on a Mac: the createData on each box, step 7's c
     "`tabs.create` with the `windowId` of one, get `not an agent window`, with no chrome call (but the job's background tab: the job window, below);",
   ]) assert.ok(says(C10, s), `C10 says: ${s}`);
   assert.ok(!says(C10, "and `focused` `false`, and on a Mac also `state` `minimized`"), "the old createData sentence is gone");
+  assert.ok(!says(C10, "When the state is still not `minimized`, or a read or the update fails"), "the old single read after the update is gone");
   assert.ok(kindFits("newTab", { url: "about:blank", active: false, windowId: 5, openerTabId: 7 }), "newTab takes openerTabId");
   assert.ok(!kindFits("newTab", { url: "about:blank", openerTabId: "7" }), "openerTabId is an id");
 });

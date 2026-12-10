@@ -3244,12 +3244,16 @@ session entry in the agent profile (the design, section 3: its Linux test and it
   7. on a Mac only (`chrome.runtime.getPlatformInfo`, as for no window rule on a Mac, below; receiver 0.3.25), before
      the answer of step 6: reads the window (`chrome.windows.get`). When its `state` is not `minimized`, it calls
      `chrome.windows.update(<windowId>, {"state":"minimized"})`, reads the window again, and logs one line with the
-     state that it read first and no URL. When the state is still not `minimized`, or a read or the update fails, the
-     job window ends as in step 6, and the op answers `job window not minimized`. Else the op answers the window of the
-     last read. Chromium 158 shows the window of a create with `focused` `false` through `ShowInactive()`, which
-     ignores `state`, and it sets each new window's state to normal when Chrome runs with `--window-position` or
-     `--window-size` (the design, section 12). So this step is the receiver's own check of each job window on a Mac,
-     whatever the `createData`. While the window is normal it is on the screen with no focus, until the minimize ends.
+     state that it read first and no URL. While a read after the update gives a `state` that is not `minimized`, it
+     reads the window again 100 ms later, at most 20 reads after the update in all (receiver 0.3.26): Chrome on a Mac
+     can give `normal` for a window that macOS is still minimizing (assumed, not measured: the Mac check's run of
+     2026-12-10 had two job windows refused at once, with an answer that it did not record). When the state is still
+     not `minimized` after the last read, or a read or the update fails, the job window ends as in step 6, and the op
+     answers `job window not minimized`. Else the op answers the window of the last read. Chromium 158 shows the
+     window of a create with `focused` `false` through `ShowInactive()`, which ignores `state`, and it sets each new
+     window's state to normal when Chrome runs with `--window-position` or `--window-size` (the design, section 12).
+     So this step is the receiver's own check of each job window on a Mac, whatever the `createData`. While the window
+     is normal it is on the screen with no focus, until the minimize ends.
 - The job tab is an agent tab of the job's scope in a private window. It is in the map with that scope, as a tab of
   `tabs.create` is: its scope rule (C5: the kind's sites; no rule 78), the guard and `blocked` (C5),
   `bridge.tabScopes`, and the eager attach with its hold (the hold, above) hold for it as for an agent tab of the

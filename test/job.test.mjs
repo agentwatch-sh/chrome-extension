@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mainOps } from "../agent/allowlist.js";
 import { FETCH_RULE_ID } from "../agent/dnr.js";
+import { MINIMIZE_READ_MS, MINIMIZE_READS } from "../agent/job-window.js";
 import { FEATURES } from "../agent/link.js";
 import { callsSince, flush, startReceiver } from "./receiver-harness.mjs";
 
@@ -735,8 +736,9 @@ test("the hello names the feature job, and job_cookies and job_end are ops of ch
 // ---- the job window on a Mac (receiver 0.3.25; agent-browser's design note, section 12) ----
 
 // A Mac: the platform's read, and windows.get and windows.update of the job window with a state that Chrome keeps
-// (firstState at the create; update sets it). `stuck` keeps the state; `getFails` and `updateFails` fail those calls.
-function macWindows(f, { firstState = "normal", stuck = false, getFails = false, updateFails = false } = {}) {
+// (firstState at the create; update sets it). `stuck` keeps the state; `getFails` and `updateFails` fail those calls;
+// `late`: the reads after the update that still give the old state.
+function macWindows(f, { firstState = "normal", stuck = false, getFails = false, updateFails = false, late = 0 } = {}) {
   f.impl["runtime.getPlatformInfo"] = async () => ({ os: "mac", arch: "arm64" });
   f.winState_ = {};
   const create = f.impl["windows.create"];
@@ -747,6 +749,11 @@ function macWindows(f, { firstState = "normal", stuck = false, getFails = false,
   };
   f.impl["windows.get"] = async (windowId, opts) => {
     if (getFails) throw new Error("No window with id: " + windowId);
+    const p = f.lateState_;
+    if (p && p.id === windowId && p.reads-- <= 0) {
+      f.winState_[windowId] = p.state;
+      f.lateState_ = null;
+    }
     const w = structuredClone(WIN);
     w.id = windowId;
     w.state = f.winState_[windowId] ?? "normal";
@@ -755,11 +762,28 @@ function macWindows(f, { firstState = "normal", stuck = false, getFails = false,
   };
   f.impl["windows.update"] = async (windowId, info) => {
     if (updateFails) throw new Error("update failed");
-    if (!stuck && info && info.state) f.winState_[windowId] = info.state;
+    if (!stuck && info && info.state) {
+      if (late > 0) f.lateState_ = { id: windowId, state: info.state, reads: late };
+      else f.winState_[windowId] = info.state;
+    }
     return { id: windowId, ...info };
   };
 }
 const macSetup = (o = {}, extra = {}) => setup({ ...extra, beforeStart: (f) => macWindows(f, o) });
+// A request whose answer can wait for step 7's reads: the timers of MINIMIZE_READ_MS fire one at a time until it comes.
+async function askMac(s, req) {
+  s.send({ t: "req", ...req });
+  await flush(24);
+  let fired = 0;
+  while (s.resOf(req.id).length === 0 && fired < MINIMIZE_READS + 5) {
+    await s.fire(MINIMIZE_READ_MS);
+    await flush(24);
+    fired++;
+  }
+  const got = s.resOf(req.id);
+  assert.equal(got.length, 1, `${req.id}: exactly one res`);
+  return { res: got[0], fired };
+}
 const winCalls = (f, mark) => callsSince(f, mark).filter(([p]) => ["windows.create", "windows.get", "windows.update"].includes(p));
 
 test("on a Mac, step 7: the receiver reads the job window after the create, minimizes a normal one and reads it again; the answer is the window of the last read", async () => {
@@ -785,11 +809,27 @@ test("on a Mac with shape A the first read finds the window minimized: no update
 test("on a Mac a window that stays normal, or a read or an update that fails, ends the job window: job window not minimized, and no job tab and no job key stay", async () => {
   for (const o of [{ stuck: true }, { getFails: true }, { updateFails: true }]) {
     const s = await macSetup(o);
-    assert.deepEqual(await s.ask(V.macNotMinimized.req), V.macNotMinimized.res, JSON.stringify(o));
+    const mark = s.f.calls.length;
+    const { res } = await askMac(s, V.macNotMinimized.req);
+    assert.deepEqual(res, V.macNotMinimized.res, JSON.stringify(o));
     assert.equal(s.r.map.isJob(JOB_TAB), false, "no job tab stays");
     assert.ok(!s.f.tabs_.some((t) => t.id === JOB_TAB), "the job window's tab closed");
     assert.deepEqual(jobKeys(s.f), [], "no job key stays");
+    const reads = winCalls(s.f, mark).filter(([p]) => p === "windows.get").length;
+    assert.equal(reads, o.stuck ? 1 + V.macNotMinimized.readsAfterUpdate : 1, `${JSON.stringify(o)}: the reads`);
   }
+});
+
+test("on a Mac, step 7 reads the window again 100 ms apart while Chrome still gives it normal after the update (receiver 0.3.26): a window that Chrome gives minimized only at the 4th read opens, and the answer is that read's window", async () => {
+  assert.deepEqual([MINIMIZE_READ_MS, MINIMIZE_READS], [100, V.macNotMinimized.readsAfterUpdate], "C10's step 7: 100 ms apart, at most 20 reads after the update");
+  const s = await macSetup({ late: V.macLate.lateReads });
+  const mark = s.f.calls.length;
+  const { res, fired } = await askMac(s, V.macLate.req);
+  assert.deepEqual(res, V.macLate.res);
+  assert.deepEqual(winCalls(s.f, mark), V.macLate.chrome, "create, read, minimize, then a read every 100 ms until it is minimized");
+  assert.equal(fired, V.macLate.lateReads, "one wait of 100 ms before each read after the first one after the update");
+  assert.equal(s.r.map.isJob(JOB_TAB), true, "the job tab stays");
+  assert.deepEqual(s.f.storage_.session, V.jobWindow.copy);
 });
 
 test("the job's background tab: tabs.create into the job window with active false, about:blank and a job tab as openerTabId is a job popup (scope, bridge.tabScope, key jobtab:<id>, no key tab:<id>), attached eagerly", async () => {
