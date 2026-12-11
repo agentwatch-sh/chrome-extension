@@ -8,7 +8,7 @@ import { receiver } from "./receiver.js";
 import { reloadIfStale } from "./self-reload.js";
 
 // The version of this file's program; a test holds it equal to the manifest version.
-const PROGRAM_VERSION = "0.3.26";
+const PROGRAM_VERSION = "0.3.27";
 
 const link = new ReceiverLink(chrome, {
   main: mainOps(chrome),
