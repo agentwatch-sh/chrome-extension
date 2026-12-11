@@ -160,7 +160,7 @@ test("C4 states the set_scopes request and answer, and the receiver's hello with
   assert.ok(C4.includes("`" + JSON.stringify({ ...helloV.hello, version: "<manifest version>" }) + "`"), "C4 shows the hello");
   // The feature act: the act of the stored sign-ins (board ab-v16.97.3); the feature fetch: PageFetch's fetch window (board ab-v16.102);
   // the feature blanket: a local scope's "*" (board ab-4wh.2).
-  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job"]);
+  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload"]);
   assert.deepEqual(helloV.hello.channels, CHANNELS);
   assert.ok(C4.includes("`test/vectors/hello.json`") && C4.includes("`test/vectors/scopes.json`"), "C4 names the vectors");
 });
@@ -2012,7 +2012,7 @@ test("C4 states the act's three requests with their shapes, their checks in orde
     "The shared vector: `test/vectors/act.json`",
   ]) assert.ok(says(act, s), `C4 says: ${s}`);
   assert.ok(says(C4, "The act's caller waits 10 s for `act_rules`, `act_cookies` and `act_end`, and 10 s for `pay_cookies_copy` and `pay_merchant_block`."));
-  assert.ok(says(C4, "(`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the card payment's pay act requests, below, a local scope's `\"*\"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope's `\"*\"` in the repo shape, below, and the triggered jobs' job window, below)"));
+  assert.ok(says(C4, "(`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the card payment's pay act requests, below, a local scope's `\"*\"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope's `\"*\"` in the repo shape, below, the triggered jobs' job window, below, and the receiver's self-reload, below)"));
   for (const e of actV.errors.main) assert.ok(act.includes("`" + e + "`"), `C4 names the error ${e}`);
   assert.deepEqual(actV.features, helloV.hello.features);
 });
@@ -2545,7 +2545,7 @@ test("the secure card checkout's pay act: C4's two requests, the feature pay, an
     "the act's caller ends the act at that error.",
     "reads no store of the default context for the act (the one exception is `pay_cookies_copy`, below, which answers no value)",
   ]) assert.ok(says(C4, t), t);
-  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job"]'));
+  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload"]'));
   assert.ok(says(C5, "Rule 90, the card payment's merchant rule (the secure card checkout; C4, `pay_merchant_block`): session rule id 90, priority 4"));
   assert.ok(says(C5, "rule 90 also blocks the merchant's requests of a worker of the act's own context: a stated limit."));
 });
@@ -2584,8 +2584,8 @@ test("the blanket profile (board ab-4wh): C4's part states the feature blanket, 
     'The shared vectors: `test/vectors/scopes.json` holds objects with `"*"` (also a remote scope\'s) and a sweep with `"*"`, and `test/vectors/hello.json` the feature.',
   ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
   // The receiver 0.3.16 (board ab-4wh.2): the hello line and its vector hold the feature; the old texts of T1 are gone.
-  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job"]') && says(C4, 'a local scope\'s `"*"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope\'s `"*"` in the repo shape, below, and the triggered jobs\' job window, below);'));
-  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job"]);
+  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload"]') && says(C4, 'a local scope\'s `"*"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope\'s `"*"` in the repo shape, below, the triggered jobs\' job window, below, and the receiver\'s self-reload, below);'));
+  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload"]);
   for (const old of ["get it with the receiver 0.3.16 (board ab-4wh.2)", "and C5 gets its rule with that build", "as a list's frame rule loads them", "board ab-4wh.2 adds the objects with"]) assert.ok(!says(C4, old), `the old text is gone: ${old}`);
   // C5 states the public rules with the code's values.
   for (const t of [
@@ -2724,4 +2724,16 @@ test("the storage export: C4's part states export_storage, its checks, its answe
   ]) assert.ok(says(c6, s), `C6 says: ${s.slice(0, 120)}`);
   const raw = C4.slice(C4.indexOf(heading)) + c6.slice(c6.indexOf("**The export (C4"));
   assert.ok(raw.split("\n").every((l) => (l.match(/`/g) ?? []).length % 2 === 0), "no code span over a line break");
+});
+
+test("C4 and hello.json hold the feature self_reload, the receiver's self-reload", () => {
+  assert.ok(helloV.hello.features.includes("self_reload"));
+  assert.equal(helloV.hello.features.at(-1), "self_reload");
+  assert.ok(typeof helloV.selfReloadNote === "string" && helloV.selfReloadNote.includes("self_reload"));
+  for (const s of [
+    "The receiver's self-reload (the feature `self_reload`).",
+    "`PROGRAM_VERSION` in `agent/sw.js`",
+    "once per manifest version: the key `self_reload` of `chrome.storage.local`",
+    "The native port connects only after this check",
+  ]) assert.ok(says(C4, s), `C4 says: ${s}`);
 });

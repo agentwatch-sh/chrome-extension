@@ -196,6 +196,7 @@ export function makeFakeChrome() {
         return p;
       }),
       getManifest: () => fake.manifest,
+      reload: rec("runtime.reload", () => {}),
       sendMessage: rec("runtime.sendMessage", async () => undefined),
       getPlatformInfo: rec("runtime.getPlatformInfo", async () => ({ os: "linux", arch: "x86-64" })),
       openOptionsPage: rec("runtime.openOptionsPage", async () => {}),

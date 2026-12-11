@@ -5,6 +5,10 @@ import { ReceiverLink } from "./link.js";
 import { mainOps } from "./allowlist.js";
 import { Bridge } from "./bridge.js";
 import { receiver } from "./receiver.js";
+import { reloadIfStale } from "./self-reload.js";
+
+// The version of this file's program; a test holds it equal to the manifest version.
+const PROGRAM_VERSION = "0.3.26";
 
 const link = new ReceiverLink(chrome, {
   main: mainOps(chrome),
@@ -27,4 +31,8 @@ chrome.runtime.onStartup.addListener(() => {});
 void bridge.reset();
 // C5 and C10 at the worker's start: every session rule goes and the map comes
 // back from its copy; only then does the native port connect (its hello).
-void receiver(chrome).startup().finally(() => link.start());
+// A stale program reloads the extension first and never connects (self-reload.js).
+void reloadIfStale(chrome, PROGRAM_VERSION).then((reloading) => {
+  if (reloading) return;
+  return receiver(chrome).startup().finally(() => link.start());
+});

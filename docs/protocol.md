@@ -229,11 +229,11 @@ frames, the channels, the parts and the messages stay, and the shim sends the sa
 stage 3, and on a box whose switch is off, the daemon is the party, as below.
 
 - receiver -> daemon:
-  `{"t":"hello","v":2,"version":"<manifest version>","channels":["main","bridge"],"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job"]}`
+  `{"t":"hello","v":2,"version":"<manifest version>","channels":["main","bridge"],"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload"]}`
   (`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the
   card payment's pay act requests, below, a local scope's `"*"` of the blanket profile, below, the repo shape of
-  the repo profiles, below, the storage export, below, a remote scope's `"*"` in the repo shape, below, and the
-  triggered jobs' job window, below);
+  the repo profiles, below, the storage export, below, a remote scope's `"*"` in the repo shape, below, the
+  triggered jobs' job window, below, and the receiver's self-reload, below);
   `{"t":"res","id":"<id>","ok":true,"data":{...}}` or `{"t":"res","id":"<id>","ok":false,"error":"<text>"}`
   (a res on the bridge channel also has `"ch":"bridge"`, and its `data` can also be a list or `null`:
   C10);
@@ -276,6 +276,12 @@ stage 3, and on a box whose switch is off, the daemon is the party, as below.
   service waits 120 s for `export_storage` (the storage export, below). The act's caller waits 10 s for `act_rules`,
   `act_cookies` and `act_end`, and 10 s for `pay_cookies_copy` and `pay_merchant_block`. The fetch's caller waits 10 s
   for `fetch_end`. The job's caller waits 10 s for `job_cookies` and for each `job_end`.
+- The receiver's self-reload (the feature `self_reload`). The receiver's program holds its own version
+  (`PROGRAM_VERSION` in `agent/sw.js`). At the worker's start, when it differs from the manifest's version, the
+  receiver reloads itself with `chrome.runtime.reload()`, once per manifest version: the key `self_reload` of
+  `chrome.storage.local` holds the manifest version of the last reload, and a start that finds it equal to the
+  manifest version logs a warning and does not reload. The native port connects only after this check, so a stale
+  program sends no hello. The party on the far side only logs the feature.
 - A message from the receiver to the daemon is at most `MAX_TO_DAEMON = 8388608` bytes (8 MiB) of
   UTF-8 JSON: one line on the daemon's socket, without its newline. The daemon drops the link at a
   longer line, and that would fail a running import. So the receiver never sends a longer message. A
