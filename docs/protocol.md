@@ -280,8 +280,10 @@ stage 3, and on a box whose switch is off, the daemon is the party, as below.
   (`PROGRAM_VERSION` in `agent/sw.js`). The worker registers its listeners first. Then, before the receiver's
   startup and before the native port connects, it compares that version with the manifest's version. When they
   differ, the receiver reloads itself with `chrome.runtime.reload()`, once per manifest version: the key
-  `self_reload` of `chrome.storage.local` holds the manifest version of the last reload. A start that finds the
-  key equal to the manifest version logs a warning and starts as usual. A storage error causes no reload, and the
+  `self_reload` of `chrome.storage.local` holds the manifest version of the last reload. The receiver writes the key
+  first and calls `chrome.runtime.reload()` only when that write succeeded. A start whose program version still
+  differs from the manifest version, and whose key already holds that manifest version, does not reload again: it
+  logs a warning and starts as usual. A storage error causes no reload, and the
   receiver starts as usual. A stale program that reloads sends no hello. The daemon takes no action on the
   feature; it only logs it with the hello's other features.
 - A message from the receiver to the daemon is at most `MAX_TO_DAEMON = 8388608` bytes (8 MiB) of
