@@ -37,9 +37,11 @@ const MAX_WAITING = 100;
 // repo shape also takes a remote scope with "*" (C4, the repo profiles);
 // "job" says that it has the triggered jobs' job window (the mark job of
 // windows.create, job_cookies, job_end, the downloads ops on a job's items
-// and downloads.erase), so the service runs a job only with it. A reader
+// and downloads.erase), so the service runs a job only with it;
+// "self_reload" says that the receiver reloads itself once when its program
+// is older than its manifest (C4); the service only logs it. A reader
 // tests each feature for membership.
-export const FEATURES = Object.freeze(["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job"]);
+export const FEATURES = Object.freeze(["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload"]);
 
 // The daemon drops the link at a message over MAX_TO_DAEMON (wire.js). So a
 // bridge res over it goes in parts up to maxResult (C10), any other res over

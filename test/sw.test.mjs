@@ -3,12 +3,15 @@
 // listeners in the same evaluation, before any promise of the worker's start runs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { makeFakeChrome } from "./fake-chrome.mjs";
 
 const SW = new URL("../agent/sw.js", import.meta.url).href;
+const MANIFEST_VERSION = JSON.parse(readFileSync(new URL("../agent/manifest.json", import.meta.url), "utf8")).version;
 
 test("agent/sw.js registers a runtime.onStartup listener while it is evaluated, so a Chrome with no window (--no-startup-window) starts the worker at a profile's start", async () => {
   const f = makeFakeChrome();
+  f.manifest.version = MANIFEST_VERSION;
   globalThis.chrome = f.chrome;
   globalThis.fakeCalls = f.calls;
   const probe = `import ${JSON.stringify(SW)};
@@ -33,4 +36,27 @@ export const atEvaluation = {
   } finally {
     delete globalThis.fakeCalls;
   }
+});
+
+// Each start evaluates sw.js again: the query makes a new module URL.
+async function startWorker(manifestVersion, n) {
+  const f = makeFakeChrome();
+  f.manifest.version = manifestVersion;
+  globalThis.chrome = f.chrome;
+  await import(SW + "?start=" + n);
+  for (let i = 0; i < 50; i++) await new Promise((r) => setTimeout(r, 10));
+  return f;
+}
+
+test("agent/sw.js: a program older than the manifest reloads the extension and never connects the native port", async () => {
+  const f = await startWorker("9.9.9", "stale");
+  assert.equal(f.callsTo("runtime.reload").length, 1);
+  assert.equal(f.callsTo("runtime.connectNative").length, 0);
+  assert.equal(f.storage_.local.self_reload, "9.9.9");
+});
+
+test("agent/sw.js: a program that equals the manifest connects the native port and does not reload", async () => {
+  const f = await startWorker(MANIFEST_VERSION, "equal");
+  assert.equal(f.callsTo("runtime.reload").length, 0);
+  assert.equal(f.callsTo("runtime.connectNative").length, 1);
 });
