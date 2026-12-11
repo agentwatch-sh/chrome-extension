@@ -2734,6 +2734,9 @@ test("C4 and hello.json hold the feature self_reload, the receiver's self-reload
     "The receiver's self-reload (the feature `self_reload`).",
     "`PROGRAM_VERSION` in `agent/sw.js`",
     "once per manifest version: the key `self_reload` of `chrome.storage.local`",
-    "The native port connects only after this check",
+    "before the receiver's startup and before the native port connects",
+    "logs a warning and starts as usual.",
+    "A storage error causes no reload, and the receiver starts as usual.",
+    "The daemon takes no action on the feature; it only logs it with the hello's other features.",
   ]) assert.ok(says(C4, s), `C4 says: ${s}`);
 });
