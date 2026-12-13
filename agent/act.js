@@ -410,7 +410,9 @@ export class Act {
       windows.has(t.windowId) || tabs.has(t.id) || (Number.isInteger(t.openerTabId) && known(t.openerTabId)))));
     let closed = 0;
     if (sweepAll || windows.size > 0 || tabs.size > 0 || r.map.acts().length > 0) {
-      const item = await r.removals.closeOwn({ select: (tabs) => tabs.filter(ofAct).map((t) => t.id) });
+      // On a Mac Chrome keeps running with no window: the act's closes open none (C10, the window rule).
+      const windowRule = !(await r.isMac());
+      const item = await r.removals.closeOwn({ select: (tabs) => tabs.filter(ofAct).map((t) => t.id), windowRule });
       closed = item.closed.length;
       if (item.error) throw new Error(ACT_NOT_CLOSED);
       let again;

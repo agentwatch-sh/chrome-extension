@@ -141,8 +141,9 @@ export class Receiver {
     });
   }
 
-  // On a Mac Chrome keeps running with no window, so a job's closes need no
-  // window rule (C10). A read that fails counts as no Mac: the rule stays.
+  // On a Mac Chrome keeps running with no window, so a job's, an act's and a
+  // fetch's closes need no window rule (C10). A read that fails counts as no
+  // Mac: the rule stays.
   isMac() {
     if (this.#mac === null) this.#mac = call(() => this.chrome.runtime.getPlatformInfo()).then((i) => !!i && i.os === "mac", () => false);
     return this.#mac;

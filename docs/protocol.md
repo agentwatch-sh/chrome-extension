@@ -3477,8 +3477,9 @@ ends).
   the item ends: `tabs.remove` and `Page.close` answer the error, and the closing rule and the sweep
   count no tab in `closed`. A tab of the closing rule stays, and the next `set_scopes` tries again;
   a tab of the sweep leaves its scope at the end of the item, into the orphan set (C5, the sweep).
-  On a Mac an item whose tabs are a job's has no window rule (the job window, above): Chrome keeps running with no
-  window there.
+  On a Mac an item whose tabs are a job's (the job window, above), an act's or a fetch's (`act_end` or `fetch_end`,
+  and each other end of the act window or the fetch window, the start's sweep included) has no window rule: Chrome
+  keeps running with no window there.
 - A **pending close**: a close is pending from the moment its item starts it (for the receiver's
   close, from the moment it joins the tab's chain; for a client's `Page.close`, from its send) until
   the tab's `tabs.onRemoved`, or until it fails and the tab stays (after the fallback too, and, when

@@ -199,7 +199,9 @@ export class FetchWindow {
       windows.has(t.windowId) || tabs.has(t.id) || (Number.isInteger(t.openerTabId) && known(t.openerTabId)))));
     let closed = 0;
     if (sweepAll || windows.size > 0 || tabs.size > 0 || r.map.fetches().length > 0) {
-      const item = await r.removals.closeOwn({ select: (all) => all.filter(ofFetch).map((t) => t.id) });
+      // On a Mac Chrome keeps running with no window: the fetch's closes open none (C10, the window rule).
+      const windowRule = !(await r.isMac());
+      const item = await r.removals.closeOwn({ select: (all) => all.filter(ofFetch).map((t) => t.id), windowRule });
       closed = item.closed.length;
       if (item.error) throw new Error(FETCH_NOT_CLOSED);
       let again;

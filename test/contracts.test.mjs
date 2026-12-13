@@ -2478,7 +2478,7 @@ test("C10 states the job window: the mark and the pair rule, the steps of window
   assert.ok(says(ops.get("debugger.sendCommand")[3], "A job popup closes as an agent tab does (the job window, below)."), "debugger.sendCommand row");
   assert.ok(says(ops.get("downloads.erase")[3], "An id of no item answers `[]`, with no call of Chrome's erase. An incognito download gets `not an agent download`, and one in progress `download in progress` (the job window, below)."), "downloads.erase row");
   for (const s of [
-    "On a Mac an item whose tabs are a job's has no window rule (the job window, above): Chrome keeps running with no window there.",
+    "On a Mac an item whose tabs are a job's (the job window, above), an act's or a fetch's (`act_end` or `fetch_end`, and each other end of the act window or the fetch window, the start's sweep included) has no window rule: Chrome keeps running with no window there.",
     "agent-browser's relay sends no such `tabs.create` then, because before a `tabs.create` that names no window it reads `tabs.query` and, when no tab of the answer is outside incognito, sends `windows.create` with `focused` `false` instead (agent-browser C11, the quiet start).",
     "names a job window, a job tab or `job:opening`, or its read fails or comes late, it closes every incognito tab (the job window, below: the start's sweep).",
     "ends a left job window, as `job_end` does (C4; the job window, below): when a tab of it stays open, or its download guard's read or cancel fails, `another private window is open`. Then it ends a left fetch window",

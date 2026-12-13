@@ -185,7 +185,8 @@ export class Removals {
   // item's tabs, or select(tabs) picks them from the query. start(tabId)
   // starts one close and gives its Close. Gives {closes, error}: error when
   // the query or the window rule failed (then no close started). windowRule
-  // false: the item opens no tab and no window (a job's closes on a Mac).
+  // false: the item opens no tab and no window (a job's, an act's or a
+  // fetch's closes on a Mac).
   async #item({ ids = null, select = null, start, refuse = null, windowRule = true }) {
     const q = await this.#limit(() => this.#chrome.tabs.query({}));
     if (!q.ok) return { closes: [], error: q.error };

@@ -272,6 +272,39 @@ test("fetch_end: while a tab of the fetch stays open, the rules stay and the ans
   assert.deepEqual(fetchRulesIn(s.f), V.rules, "the rules stay");
 });
 
+const mac = (f) => {
+  f.impl["runtime.getPlatformInfo"] = async () => ({ os: "mac", arch: "arm64" });
+};
+
+test("on a Mac the fetch window's closes have no window rule: with the fetch window as Chrome's only window, fetch_end and the start's sweep open no window; on Linux the rule stays", async () => {
+  const s = await setup({ tabs: [], beforeStart: mac });
+  await s.openFetch();
+  assert.deepEqual(await s.main(V.endReq), V.endRes);
+  assert.deepEqual(s.f.tabs_, [], "Chrome keeps running with no window");
+  assert.deepEqual(s.f.callsTo("windows.create"), [V.fetchWindow.chrome[1]], "no window but the fetch's");
+  assert.equal(s.f.callsTo("tabs.create").length, 0);
+  // The start's sweep of a fetch window that a worker before this one left.
+  const left = { id: FETCH_TAB, windowId: WIN.id, incognito: true, url: "https://www.example.com/a" };
+  const t = await setup({ tabs: [left], copy: { "fetch:60": true }, beforeStart: mac });
+  await flush(16);
+  assert.deepEqual(t.f.tabs_, [], "the left fetch tab closed");
+  assert.equal(t.f.callsTo("windows.create").length + t.f.callsTo("tabs.create").length, 0, "no window and no tab opens");
+  // Linux: the window rule opens a window of the default context first.
+  const l = await setup({ tabs: [] });
+  await l.openFetch();
+  assert.deepEqual(await l.main(V.endReq), V.endRes);
+  assert.deepEqual(l.f.callsTo("windows.create").slice(1), [[{ url: "about:blank", focused: false }]]);
+});
+
+test("on a Mac a fetch_end while a tab of the default context stays opens no window and no tab, as before", async () => {
+  const s = await setup({ beforeStart: mac });
+  await s.openFetch();
+  assert.deepEqual(await s.main(V.endReq), V.endRes);
+  assert.deepEqual(s.f.tabs_.map((t) => t.id), [REGULAR.id], "the tab of the default context stays");
+  assert.deepEqual(s.f.callsTo("windows.create"), [V.fetchWindow.chrome[1]], "no window but the fetch's");
+  assert.equal(s.f.callsTo("tabs.create").length, 0);
+});
+
 test("a link change ends the fetch window: its tab closes and its rules go; with none open, it makes no chrome call for the fetch", async () => {
   const s = await setup();
   await s.openFetch();
