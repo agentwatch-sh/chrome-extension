@@ -3155,7 +3155,12 @@ is an incognito window: its off-the-record context shares no cookie, storage, Ca
      profile, as the act window's step 4 does: while Chrome still holds it, or the probe fails with another error than
      `Invalid cookie store id: "1".`, `another private window is open` too (review-46 N1, review-46b B1);
   4. calls `chrome.windows.create(createData)`. A result that is no incognito window with a tab gets `not allowed in
-     incognito`;
+     incognito`. On a Mac (`chrome.runtime.getPlatformInfo`; receiver 0.3.28), a fetch window whose `createData` has
+     `state` `minimized` is minimized by the receiver right after its create, before its rules, best effort: the
+     update and the reads of the job window's step 7 (below; at most 20 reads, 100 ms apart), and an update or a read
+     that fails, or a window that is still not `minimized` after the last read, logs one warning and the op goes on;
+     every other incognito window keeps the refusal of `windows.update` (`not an agent window`, the tab checks,
+     above);
   5. keeps the window as a fetch window, with the key `fetch:<windowId>` in the copy, makes the window's tab the fetch
      tab, writes the fetch window's rules (C5) and reads them back, and answers the `Window` when the read holds each
      rule and the key is in the copy. When the rules are not held (the call fails, or the read does not hold a rule),

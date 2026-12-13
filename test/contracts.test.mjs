@@ -2337,6 +2337,7 @@ test("C10 states the fetch window: the mark and the pair rule, the steps of wind
     "**The fetch window (board ab-v16.102).**",
     "`windows.create` with `[createData, scope, \"fetch\"]`",
     "Then it ends a left fetch window, as `fetch_end` does (C4)",
+    "On a Mac (`chrome.runtime.getPlatformInfo`; receiver 0.3.28), a fetch window whose `createData` has `state` `minimized` is minimized by the receiver right after its create, before its rules, best effort: the update and the reads of the job window's step 7 (below; at most 20 reads, 100 ms apart), and an update or a read that fails, or a window that is still not `minimized` after the last read, logs one warning and the op goes on; every other incognito window keeps the refusal of `windows.update` (`not an agent window`, the tab checks, above);",
     "One private window at a time: the act's work (its window, `act_rules`, `act_cookies` and `act_end`), the fetch's work (its window and `fetch_end`) and the job's work (its window, `job_cookies` and `job_end`: the job window, below) run one at a time, in one chain of the receiver.",
     "An act window and a fetch window never end each other: a fetch window ends only a left fetch window and a left job window, and an act window only a left act and a left job window; a job window ends only a left job window.",
     "The start's sweep of one kind leaves each tab of the other kinds that this worker opened and each popup of one, also when the sweep is still owed after a failure (review-46 N3).",

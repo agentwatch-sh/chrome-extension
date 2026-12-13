@@ -56,6 +56,18 @@ export const JOB_NOT_MINIMIZED = "job window not minimized";
 // still minimizing (assumed, not measured).
 export const MINIMIZE_READ_MS = 100;
 export const MINIMIZE_READS = 20;
+export const isMinimized = (w) => !!w && w.state === "minimized";
+
+// One bound for the job window's step 7 and the fetch window's step 4 (C10).
+export async function minimizeWindow(chrome, clock, windowId, get) {
+  await call(() => chrome.windows.update(windowId, { state: "minimized" }));
+  let read = await get();
+  for (let n = 1; n < MINIMIZE_READS && !isMinimized(read); n++) {
+    await new Promise((resolve) => clock.setTimer(resolve, MINIMIZE_READ_MS));
+    read = await get();
+  }
+  return read;
+}
 
 export class JobWindow {
   #r; // the Receiver: chrome, map, removals, serial, listName, rules, orphanClose
@@ -338,24 +350,18 @@ export class JobWindow {
   async #minimized(win) {
     const c = this.#chrome;
     const get = () => call(() => c.windows.get(win.id, { populate: true }));
-    const minimized = (w) => !!w && w.state === "minimized";
     let read = null;
     try {
       read = await get();
-      if (!minimized(read)) {
+      if (!isMinimized(read)) {
         const first = read && typeof read.state === "string" ? read.state : "unknown";
         console.warn(`agentwatch receiver: the job window opened ${first}; the receiver minimizes it`);
-        await call(() => c.windows.update(win.id, { state: "minimized" }));
-        read = await get();
-        for (let n = 1; n < MINIMIZE_READS && !minimized(read); n++) {
-          await new Promise((resolve) => this.#r.clock.setTimer(resolve, MINIMIZE_READ_MS));
-          read = await get();
-        }
+        read = await minimizeWindow(c, this.#r.clock, win.id, get);
       }
     } catch {
       read = null;
     }
-    if (!minimized(read)) {
+    if (!isMinimized(read)) {
       await this.#end().catch(() => {});
       throw new Error(JOB_NOT_MINIMIZED);
     }
