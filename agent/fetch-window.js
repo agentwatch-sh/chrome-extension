@@ -45,6 +45,7 @@
 // No log line holds a URL, a host or a value of the page.
 import { ANOTHER_PRIVATE, NO_INCOGNITO, RULES_NOT_HELD, RULES_NOT_REMOVED, offTheRecordHeld } from "./act.js";
 import { call } from "./attach.js";
+import { isMinimized, minimizeWindow } from "./job-window.js";
 
 export const FETCH_MARK = "fetch";
 export const FETCH_KEY = "fetch:";
@@ -139,6 +140,7 @@ export class FetchWindow {
       this.#windows.add(win.id);
       const keyed = call(() => this.#chrome.storage.session.set({ [FETCH_KEY + win.id]: true }));
       keyed.catch(() => {});
+      if (data.state === "minimized" && (await r.isMac())) await this.#minimize(win.id);
       if (r.map.isGone(tab.id)) {
         // The tab closed already: no fetch tab (as for tabs.create).
         await this.#end().catch(() => {});
@@ -160,6 +162,18 @@ export class FetchWindow {
       }
       return win;
     });
+  }
+
+  // Never a failure, unlike the job window's step 7: a failed first cookie copy cannot be repeated (agent-browser C12).
+  async #minimize(windowId) {
+    const c = this.#chrome;
+    let read = null;
+    try {
+      read = await minimizeWindow(c, this.#r.clock, windowId, () => call(() => c.windows.get(windowId)));
+    } catch {
+      read = null;
+    }
+    if (!isMinimized(read)) console.warn("agentwatch receiver: the fetch window did not minimize; it stays open");
   }
 
   // ---- fetch_end (C4, channel main) ----
@@ -199,7 +213,9 @@ export class FetchWindow {
       windows.has(t.windowId) || tabs.has(t.id) || (Number.isInteger(t.openerTabId) && known(t.openerTabId)))));
     let closed = 0;
     if (sweepAll || windows.size > 0 || tabs.size > 0 || r.map.fetches().length > 0) {
-      const item = await r.removals.closeOwn({ select: (all) => all.filter(ofFetch).map((t) => t.id) });
+      // On a Mac Chrome keeps running with no window: the fetch's closes open none (C10, the window rule).
+      const windowRule = !(await r.isMac());
+      const item = await r.removals.closeOwn({ select: (all) => all.filter(ofFetch).map((t) => t.id), windowRule });
       closed = item.closed.length;
       if (item.error) throw new Error(FETCH_NOT_CLOSED);
       let again;

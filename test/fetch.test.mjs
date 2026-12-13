@@ -7,6 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { FETCH_BLOCK_FIRST, FETCH_BLOCK_PRIORITY, FETCH_RULE_ID, FETCH_RULE_MAX, FETCH_WORKER_FREE, FLOOR_INITIATOR_RULE_ID, FLOOR_RULE_ID, REFUSED_ADDRESSES, SessionRules, fetchRules } from "../agent/dnr.js";
+import { MINIMIZE_READ_MS, MINIMIZE_READS } from "../agent/job-window.js";
 import { FEATURES } from "../agent/link.js";
 import { TOMBSTONE_MS } from "../agent/tabmap.js";
 import { callsSince, flush, startReceiver } from "./receiver-harness.mjs";
@@ -270,6 +271,149 @@ test("fetch_end: while a tab of the fetch stays open, the rules stay and the ans
   await s.fire(2000);
   assert.deepEqual(s.resOf(V.endReq.id), [{ t: "res", id: V.endReq.id, ok: false, error: "fetch not closed" }]);
   assert.deepEqual(fetchRulesIn(s.f), V.rules, "the rules stay");
+});
+
+const mac = (f) => {
+  f.impl["runtime.getPlatformInfo"] = async () => ({ os: "mac", arch: "arm64" });
+};
+
+test("on a Mac the fetch window's closes have no window rule: with the fetch window as Chrome's only window, fetch_end and the start's sweep open no window; on Linux the rule stays", async () => {
+  const s = await setup({ tabs: [], beforeStart: mac });
+  await s.openFetch();
+  assert.deepEqual(await s.main(V.endReq), V.endRes);
+  assert.deepEqual(s.f.tabs_, [], "Chrome keeps running with no window");
+  assert.deepEqual(s.f.callsTo("windows.create"), [V.fetchWindow.chrome[1]], "no window but the fetch's");
+  assert.equal(s.f.callsTo("tabs.create").length, 0);
+  // The start's sweep of a fetch window that a worker before this one left.
+  const left = { id: FETCH_TAB, windowId: WIN.id, incognito: true, url: "https://www.example.com/a" };
+  const t = await setup({ tabs: [left], copy: { "fetch:60": true }, beforeStart: mac });
+  await flush(16);
+  assert.deepEqual(t.f.tabs_, [], "the left fetch tab closed");
+  assert.equal(t.f.callsTo("windows.create").length + t.f.callsTo("tabs.create").length, 0, "no window and no tab opens");
+  // Linux: the window rule opens a window of the default context first.
+  const l = await setup({ tabs: [] });
+  await l.openFetch();
+  assert.deepEqual(await l.main(V.endReq), V.endRes);
+  assert.deepEqual(l.f.callsTo("windows.create").slice(1), [[{ url: "about:blank", focused: false }]]);
+});
+
+test("on a Mac a fetch_end while a tab of the default context stays opens no window and no tab, as before", async () => {
+  const s = await setup({ beforeStart: mac });
+  await s.openFetch();
+  assert.deepEqual(await s.main(V.endReq), V.endRes);
+  assert.deepEqual(s.f.tabs_.map((t) => t.id), [REGULAR.id], "the tab of the default context stays");
+  assert.deepEqual(s.f.callsTo("windows.create"), [V.fetchWindow.chrome[1]], "no window but the fetch's");
+  assert.equal(s.f.callsTo("tabs.create").length, 0);
+});
+
+// ---- on a Mac, a fetch window that asks for it opens minimized (receiver 0.3.28; C10, the fetch window's step 4) ----
+
+// The fetch window's state in Chrome on a Mac, as the job window's Mac tests fake it: a create gives a normal window;
+// an update sets the state at once, after `late` more reads, or never (stuck).
+function macWindows(f, { stuck = false, getFails = false, updateFails = false, late = 0 } = {}) {
+  mac(f);
+  f.winState_ = {};
+  f.impl["windows.get"] = async (windowId) => {
+    if (getFails) throw new Error("No window with id: " + windowId);
+    const p = f.lateState_;
+    if (p && p.id === windowId && p.reads-- <= 0) {
+      f.winState_[windowId] = p.state;
+      f.lateState_ = null;
+    }
+    return { id: windowId, incognito: true, state: f.winState_[windowId] ?? "normal" };
+  };
+  f.impl["windows.update"] = async (windowId, info) => {
+    if (updateFails) throw new Error("update failed");
+    if (!stuck && info && info.state) {
+      if (late > 0) f.lateState_ = { id: windowId, state: info.state, reads: late };
+      else f.winState_[windowId] = info.state;
+    }
+    return { id: windowId, ...info };
+  };
+}
+const MIN_DATA = { ...V.fetchWindow.req.args[0], state: "minimized" };
+const minReq = (id) => ({ ...V.fetchWindow.req, id, args: [MIN_DATA, ...V.fetchWindow.req.args.slice(1)] });
+const winCalls = (f, mark) => callsSince(f, mark).filter(([p]) => ["windows.create", "windows.get", "windows.update"].includes(p));
+// A request whose answer can wait for the minimize's reads: the timers of MINIMIZE_READ_MS fire one at a time until it comes.
+async function askMac(s, req) {
+  s.send(req);
+  await flush(24);
+  let fired = 0;
+  while (s.resOf(req.id).length === 0 && fired < MINIMIZE_READS + 5) {
+    await s.fire(MINIMIZE_READ_MS);
+    await flush(24);
+    fired++;
+  }
+  const got = s.resOf(req.id);
+  assert.equal(got.length, 1, `${req.id}: exactly one res`);
+  return { res: got[0], fired };
+}
+async function warnings(fn) {
+  const warned = [];
+  const warn = console.warn;
+  console.warn = (...a) => warned.push(a.join(" "));
+  try {
+    return { out: await fn(), warned };
+  } finally {
+    console.warn = warn;
+  }
+}
+
+test("on a Mac a fetch window whose createData asks state minimized: Chrome gets the caller's createData unchanged, then the receiver minimizes the window before the rules and reads it 100 ms apart until it is minimized; the answer is Chrome's window, with the rules and the key", async () => {
+  const s = await setup({ beforeStart: (f) => macWindows(f, { late: 3 }) });
+  const mark = s.f.calls.length;
+  const req = minReq("mac-min");
+  const { out: { res, fired }, warned } = await warnings(() => askMac(s, req));
+  assert.deepEqual(res, { ...V.fetchWindow.res, id: req.id }, "Chrome's window");
+  assert.deepEqual(s.f.callsTo("windows.create"), [[MIN_DATA]], "the caller's createData, unchanged");
+  const read = ["windows.get", [WIN.id]];
+  assert.deepEqual(winCalls(s.f, mark), [["windows.create", [MIN_DATA]], ["windows.update", [WIN.id, { state: "minimized" }]], read, read, read, read],
+    "create, minimize, then a read every 100 ms until it is minimized");
+  assert.equal(fired, 3, "one wait of 100 ms before each read after the first one");
+  const calls = callsSince(s.f, mark).map(([p]) => p);
+  const created = calls.indexOf("windows.create");
+  assert.ok(calls.indexOf("windows.update") < calls.indexOf("declarativeNetRequest.updateSessionRules", created), "the minimize before the rules");
+  assert.equal(s.r.map.isFetch(FETCH_TAB), true);
+  assert.deepEqual(fetchRulesIn(s.f), V.rules, "the fetch window's rules");
+  assert.deepEqual(s.f.storage_.session, V.fetchWindow.copy, "the copy holds the fetch window");
+  assert.deepEqual(warned, [], "no warning");
+});
+
+test("a fetch window minimizes only on a Mac and only when its createData asks for it: on Linux with state minimized, and on a Mac without state, no update and no read", async () => {
+  const l = await setup();
+  const at = l.f.calls.length;
+  const req = minReq("linux-min");
+  assert.deepEqual(await l.answer(req), { ...V.fetchWindow.res, id: req.id });
+  assert.deepEqual(winCalls(l.f, at), [["windows.create", [MIN_DATA]]], "Linux: the create only");
+  assert.equal(l.r.map.isFetch(FETCH_TAB), true);
+  const m = await setup({ beforeStart: (f) => macWindows(f) });
+  const mark = m.f.calls.length;
+  await m.openFetch();
+  assert.deepEqual(winCalls(m.f, mark), [["windows.create", [V.fetchWindow.req.args[0]]]], "a Mac without state: the create only");
+  assert.equal(m.r.map.isFetch(FETCH_TAB), true);
+});
+
+test("on a Mac a minimize that fails is best effort: an update that rejects, a window that never reaches minimized (at most MINIMIZE_READS reads) and a read that fails each log one warning, and the create still answers the window, with its rules and its key", async () => {
+  for (const o of [{ updateFails: true }, { stuck: true }, { getFails: true }]) {
+    const s = await setup({ beforeStart: (f) => macWindows(f, o) });
+    const mark = s.f.calls.length;
+    const req = minReq("mac-fail");
+    const { out: { res, fired }, warned } = await warnings(() => askMac(s, req));
+    const at = JSON.stringify(o);
+    assert.deepEqual(res, { ...V.fetchWindow.res, id: req.id }, `${at}: Chrome's window`);
+    assert.equal(warned.length, 1, `${at}: one warning`);
+    assert.ok(warned[0].includes("fetch window"), `${at}: the warning names the fetch window`);
+    assert.deepEqual(s.f.callsTo("windows.create"), [[MIN_DATA]], `${at}: the caller's createData, unchanged`);
+    assert.equal(s.f.callsTo("windows.update").length, 1, `${at}: one update`);
+    const reads = s.f.callsTo("windows.get").length;
+    assert.equal(reads, o.updateFails ? 0 : o.stuck ? MINIMIZE_READS : 1, `${at}: the reads`);
+    assert.equal(fired, o.stuck ? MINIMIZE_READS - 1 : 0, `${at}: the waits`);
+    assert.equal(winCalls(s.f, mark).length, 2 + reads, `${at}: no other window call`);
+    assert.ok(s.f.tabs_.some((t) => t.id === FETCH_TAB), `${at}: the window stays`);
+    assert.equal(s.r.map.isFetch(FETCH_TAB), true, `${at}: the fetch tab`);
+    assert.deepEqual(fetchRulesIn(s.f), V.rules, `${at}: the rules are set`);
+    assert.deepEqual(s.f.storage_.session, V.fetchWindow.copy, `${at}: the key`);
+  }
 });
 
 test("a link change ends the fetch window: its tab closes and its rules go; with none open, it makes no chrome call for the fetch", async () => {

@@ -453,6 +453,29 @@ test("the window rule: an incognito tab never counts as a tab that stays, and th
   assert.ok(!s.f.callsTo("tabs.create").some(([p]) => p.windowId === WIN.id));
 });
 
+test("on a Mac the act's closes have no window rule: with the act window as Chrome's only window, act_end and the start's sweep open no window; on Linux the rule stays", async () => {
+  const mac = (f) => {
+    f.impl["runtime.getPlatformInfo"] = async () => ({ os: "mac", arch: "arm64" });
+  };
+  const s = await setup({ tabs: [], beforeStart: mac });
+  await s.openAct();
+  assert.deepEqual(await s.main(V.endReq), V.endRes);
+  assert.deepEqual(s.f.tabs_, [], "Chrome keeps running with no window");
+  assert.deepEqual(s.f.callsTo("windows.create"), [V.actWindow.chrome[1]], "no window but the act's");
+  assert.equal(s.f.callsTo("tabs.create").length, 0);
+  // The start's sweep of an act window that a worker before this one left.
+  const left = { id: ACT_TAB, windowId: WIN.id, incognito: true, url: "https://staging.example.com/login" };
+  const t = await setup({ tabs: [left], copy: { "act:30": true }, beforeStart: mac });
+  await flush(8);
+  assert.deepEqual(t.f.tabs_, [], "the left act tab closed");
+  assert.equal(t.f.callsTo("windows.create").length + t.f.callsTo("tabs.create").length, 0, "no window and no tab opens");
+  // Linux: the window rule opens a window of the default context first.
+  const l = await setup({ tabs: [] });
+  await l.openAct();
+  assert.deepEqual(await l.main(V.endReq), V.endRes);
+  assert.deepEqual(l.f.callsTo("windows.create").slice(1), [[{ url: "about:blank", focused: false }]]);
+});
+
 test("the import leaves the act's context out: no incognito tab closes in step 1, and the restore tab opens in a window of the default context", async () => {
   const f = makeFakeChrome();
   f.trackNewTabs = true;
