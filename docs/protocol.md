@@ -229,11 +229,11 @@ frames, the channels, the parts and the messages stay, and the shim sends the sa
 stage 3, and on a box whose switch is off, the daemon is the party, as below.
 
 - receiver -> daemon:
-  `{"t":"hello","v":2,"version":"<manifest version>","channels":["main","bridge"],"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload"]}`
+  `{"t":"hello","v":2,"version":"<manifest version>","channels":["main","bridge"],"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload","session_cookies"]}`
   (`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the
   card payment's pay act requests, below, a local scope's `"*"` of the blanket profile, below, the repo shape of
   the repo profiles, below, the storage export, below, a remote scope's `"*"` in the repo shape, below, the
-  triggered jobs' job window, below, and the receiver's self-reload, below);
+  triggered jobs' job window, below, the receiver's self-reload, below, and the session cookies, below);
   `{"t":"res","id":"<id>","ok":true,"data":{...}}` or `{"t":"res","id":"<id>","ok":false,"error":"<text>"}`
   (a res on the bridge channel also has `"ch":"bridge"`, and its `data` can also be a list or `null`:
   C10);
@@ -270,12 +270,14 @@ stage 3, and on a box whose switch is off, the daemon is the party, as below.
   the three requests of the act of the stored sign-ins (below): `act_rules`, `act_cookies` and
   `act_end`; the two requests of the card payment's pay act (below): `pay_cookies_copy` and
   `pay_merchant_block`; the request of PageFetch's fetch window (below): `fetch_end`; the request of the
-  storage export (below): `export_storage`; and the two requests of the triggered jobs' job window (below):
-  `job_cookies` and `job_end`.
+  storage export (below): `export_storage`; the two requests of the triggered jobs' job window (below):
+  `job_cookies` and `job_end`; and the two requests of the session cookies (below): `session_cookies_read` and
+  `session_cookies_set`.
 - Ids are strings. The daemon waits 10 s for `ping` and `set_scopes`, 120 s for `import`; from stage 3, agent-browser's
   service waits 120 s for `export_storage` (the storage export, below). The act's caller waits 10 s for `act_rules`,
   `act_cookies` and `act_end`, and 10 s for `pay_cookies_copy` and `pay_merchant_block`. The fetch's caller waits 10 s
-  for `fetch_end`. The job's caller waits 10 s for `job_cookies` and for each `job_end`.
+  for `fetch_end`. The job's caller waits 10 s for `job_cookies` and for each `job_end`. From stage 3, agent-browser's
+  service waits 10 s for each `session_cookies_read` and each `session_cookies_set` (the session cookies, below).
 - The receiver's self-reload (the feature `self_reload`). The receiver's program holds its own version
   (`PROGRAM_VERSION` in `agent/sw.js`). The worker registers its listeners first. Then, before the receiver's
   startup and before the native port connects, it compares that version with the manifest's version. When they
@@ -872,6 +874,64 @@ on (the far side of the native link: above); agentwatch's daemon never sends it 
   its place, so an export never answers `too large`.
 - The values go only in the answer, as an import's go only in its request: no log line, error or name of the receiver
   holds a stored value or a field of the request.
+- The shared vector: `test/vectors/hello.json` (the feature).
+
+**The session cookies (`session_cookies_read` and `session_cookies_set`).** Chrome drops a profile's session cookies
+(the cookies with no expiry) at each stop of its Chrome. From stage 3, agent-browser's service keeps them across its
+stops of a repo profile's Chrome (agent-browser `docs/contracts/C12.md`, the session cookies across a stop): it reads
+them before the stop and sets them again at the next start. These two requests of channel `main` do the read and the set with
+`chrome.cookies`, with no window. A service without them uses CDP on a tab session of its own in a fetch window
+(C10), and on a Mac each such read and each such set opens a window. Their only caller is agent-browser's service,
+from stage 3, on a box whose switch is on (the far side of the native link: above); agentwatch's daemon never sends
+them.
+
+- The feature. A receiver with this part has the feature `"session_cookies"` in its hello's `features`. The hello line
+  above and `test/vectors/hello.json` hold it. The caller sends the two requests only to such a receiver; a receiver
+  without it answers `unknown op`.
+- The store. Both requests use only the cookie store of the default context, the store with the id `"0"`. They never
+  read or write the off-the-record store (the store of the act window, the fetch window and the job window: C10) or
+  any other store.
+- `session_cookies_read`: `{"t":"req","id":"<id>","op":"session_cookies_read"}` -> `{"cookies":[<C2 cookie>]}`. The
+  receiver reads `cookies.getAll({storeId: "0"})` and `cookies.getAll({storeId: "0", partitionKey: {}})`: every cookie
+  of the store, partitioned or not, each cookie once (its name, domain, path and whole partition key name one cookie).
+  It answers only the cookies whose `session` is `true`, each in C2's form as `act_cookies` answers it: no
+  `expirationDate`, and a partitioned cookie with its `partitionKey`. A Chrome call that fails answers
+  `cookies failed`.
+- `session_cookies_set`:
+  `{"t":"req","id":"<id>","op":"session_cookies_set","cookies":[<C2 cookie>]}` -> `{"set":<cookies set>,"failed":<cookies not set>}`.
+  The receiver calls `cookies.set` for each cookie in the store `"0"`, with the set details of an import (C6 step 1:
+  the URL of the cookie's domain and path, `domain` only when not `hostOnly`, so a host-only cookie and a `__Host-`
+  cookie stay host-only, `sameSite`, and `partitionKey` as sent), and with no `expirationDate`, so each cookie is a
+  session cookie again. It never removes a cookie: a cookie of the store with the same name, domain, path and partition
+  key gets the sent value, and every other cookie stays. A cookie that Chrome refuses (a call that fails or that gives
+  no cookie) counts 1 in `failed`, and the receiver goes on with the next cookie. The answer holds the two counts only.
+  C6 step 1's measured limit of these details holds here too: a partitioned cookie of an http secure-context test site
+  (`*.localhost`) is not set and counts in `failed` (measured on Chromium 156.0.8078.149, the live case
+  `session_cookies`); https sites are not affected.
+- The checks of `session_cookies_set`, before any Chrome call. `cookies` is a list of at most
+  `MAX_SESSION_COOKIES = 10000` items. Each item is a cookie in C2's form (C2's validity: string `name`, `value`,
+  `domain` and `path`; booleans `hostOnly`, `secure` and `httpOnly`; `sameSite` in
+  `no_restriction|lax|strict|unspecified`; an optional `partitionKey` with a string `topLevelSite` and an optional
+  boolean `hasCrossSiteAncestor`), its `session` is `true`, and it has no `expirationDate` and no `expires` field. A
+  request that breaks one of these rules answers `bad request` as a whole, and the receiver sets no cookie. The error
+  holds no field of the request.
+- No window. Neither request opens a window, attaches the debugger or touches a tab: the receiver's worker calls
+  `chrome.cookies` only. So both requests work in a Chrome with no window (for example one started with
+  `--no-startup-window`).
+- The time. The Chrome calls of each request have `SESSION_COOKIES_MS = 8000` (8 s) in all, so the answer comes before
+  the link answers `timeout` (at 9 s for each request of channel `main` other than `import` and `export_storage`). A
+  read whose calls run out answers `cookies failed`. A set whose calls run out starts no more `cookies.set` calls: the
+  cookie whose call ran out and each cookie after it count in `failed`. The wait: from stage 3, agent-browser's service
+  waits 10 s for each of the two requests (above).
+- The queue. Channel `main` runs one request at a time (above), so the two requests wait behind an `import` or an
+  `export_storage` that runs, and an `import` that comes after a set waits until the set answered. A set starts no
+  `cookies.set` call after its answer, so a later `import` does not race the set's calls: only a call that ran out
+  can end after the answer.
+- The size. The answer of `session_cookies_read` is one res of channel `main`, so `MAX_TO_DAEMON` holds for it (above).
+  When the res with the answer passes it, the receiver answers the error `session cookies too large` in its place: the
+  error holds no cookie and no count.
+- The cookies go only in the read's answer and in the set's request: no log line or error of the receiver holds a
+  cookie's name, value or domain, or a count by host, and the set's answer holds the two counts only.
 - The shared vector: `test/vectors/hello.json` (the feature).
 
 ### C5. The allowlist and the block
