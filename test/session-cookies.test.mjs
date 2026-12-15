@@ -106,6 +106,14 @@ test("session_cookies_read answers only the session cookies of store 0, the part
   assert.ok(!lines.some((l) => l.includes(SECRET) || l.includes(NAME) || l.includes(HOST)), "no log line holds a cookie");
 });
 
+test("session_cookies_read leaves out a cookie of another store that a read of store 0 gives", async () => {
+  const s = await setup();
+  s.f.impl["cookies.getAll"] = async (filter) => (filter.partitionKey ? [] : [structuredClone(otrSession), structuredClone(plainSession)]);
+  const res = await s.main({ t: "req", id: "sc5", op: "session_cookies_read" });
+  assert.deepEqual(res, { t: "res", id: "sc5", ok: true, data: { cookies: [plainC2] } });
+  assert.deepEqual(s.f.callsTo("cookies.getAll").map(([f]) => f.storeId), ["0", "0"]);
+});
+
 test("session_cookies_read: a Chrome call that fails answers cookies failed, with no cookie in the error", async () => {
   const s = await setup({ cookies: [plainSession] });
   s.f.impl["cookies.getAll"] = async (filter) => {
