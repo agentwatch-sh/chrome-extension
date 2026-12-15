@@ -160,7 +160,7 @@ test("C4 states the set_scopes request and answer, and the receiver's hello with
   assert.ok(C4.includes("`" + JSON.stringify({ ...helloV.hello, version: "<manifest version>" }) + "`"), "C4 shows the hello");
   // The feature act: the act of the stored sign-ins (board ab-v16.97.3); the feature fetch: PageFetch's fetch window (board ab-v16.102);
   // the feature blanket: a local scope's "*" (board ab-4wh.2).
-  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload"]);
+  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload", "session_cookies"]);
   assert.deepEqual(helloV.hello.channels, CHANNELS);
   assert.ok(C4.includes("`test/vectors/hello.json`") && C4.includes("`test/vectors/scopes.json`"), "C4 names the vectors");
 });
@@ -2012,7 +2012,7 @@ test("C4 states the act's three requests with their shapes, their checks in orde
     "The shared vector: `test/vectors/act.json`",
   ]) assert.ok(says(act, s), `C4 says: ${s}`);
   assert.ok(says(C4, "The act's caller waits 10 s for `act_rules`, `act_cookies` and `act_end`, and 10 s for `pay_cookies_copy` and `pay_merchant_block`."));
-  assert.ok(says(C4, "(`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the card payment's pay act requests, below, a local scope's `\"*\"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope's `\"*\"` in the repo shape, below, the triggered jobs' job window, below, and the receiver's self-reload, below)"));
+  assert.ok(says(C4, "(`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the card payment's pay act requests, below, a local scope's `\"*\"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope's `\"*\"` in the repo shape, below, the triggered jobs' job window, below, the receiver's self-reload, below, and the session cookies, below)"));
   for (const e of actV.errors.main) assert.ok(act.includes("`" + e + "`"), `C4 names the error ${e}`);
   assert.deepEqual(actV.features, helloV.hello.features);
 });
@@ -2293,7 +2293,7 @@ test("C4 states PageFetch's fetch window: the feature fetch by membership, fetch
   ]) assert.ok(says(part, s), `C4 says: ${s}`);
   for (const e of fetchV.errors.main) assert.ok(part.includes("`" + e + "`"), `C4 names the error ${e}`);
   assert.ok(says(C4, "The fetch's caller waits 10 s for `fetch_end`."));
-  assert.ok(says(C4, "the request of PageFetch's fetch window (below): `fetch_end`; the request of the storage export (below): `export_storage`; and the two requests of the triggered jobs' job window (below): `job_cookies` and `job_end`."));
+  assert.ok(says(C4, "the request of PageFetch's fetch window (below): `fetch_end`; the request of the storage export (below): `export_storage`; the two requests of the triggered jobs' job window (below): `job_cookies` and `job_end`; and the two requests of the session cookies (below): `session_cookies_read` and `session_cookies_set`."));
   assert.deepEqual(fetchV.features, helloV.hello.features);
   assert.ok(says(protocol, "A receiver without it answers `fetch_end` `unknown op` (channel `main`) and the mark `fetch` of `windows.create` `bad args`."));
 });
@@ -2546,7 +2546,7 @@ test("the secure card checkout's pay act: C4's two requests, the feature pay, an
     "the act's caller ends the act at that error.",
     "reads no store of the default context for the act (the one exception is `pay_cookies_copy`, below, which answers no value)",
   ]) assert.ok(says(C4, t), t);
-  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload"]'));
+  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload","session_cookies"]'));
   assert.ok(says(C5, "Rule 90, the card payment's merchant rule (the secure card checkout; C4, `pay_merchant_block`): session rule id 90, priority 4"));
   assert.ok(says(C5, "rule 90 also blocks the merchant's requests of a worker of the act's own context: a stated limit."));
 });
@@ -2585,8 +2585,8 @@ test("the blanket profile (board ab-4wh): C4's part states the feature blanket, 
     'The shared vectors: `test/vectors/scopes.json` holds objects with `"*"` (also a remote scope\'s) and a sweep with `"*"`, and `test/vectors/hello.json` the feature.',
   ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
   // The receiver 0.3.16 (board ab-4wh.2): the hello line and its vector hold the feature; the old texts of T1 are gone.
-  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload"]') && says(C4, 'a local scope\'s `"*"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope\'s `"*"` in the repo shape, below, the triggered jobs\' job window, below, and the receiver\'s self-reload, below);'));
-  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload"]);
+  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload","session_cookies"]') && says(C4, 'a local scope\'s `"*"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope\'s `"*"` in the repo shape, below, the triggered jobs\' job window, below, the receiver\'s self-reload, below, and the session cookies, below);'));
+  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload", "session_cookies"]);
   for (const old of ["get it with the receiver 0.3.16 (board ab-4wh.2)", "and C5 gets its rule with that build", "as a list's frame rule loads them", "board ab-4wh.2 adds the objects with"]) assert.ok(!says(C4, old), `the old text is gone: ${old}`);
   // C5 states the public rules with the code's values.
   for (const t of [
@@ -2729,7 +2729,6 @@ test("the storage export: C4's part states export_storage, its checks, its answe
 
 test("C4 and hello.json hold the feature self_reload, the receiver's self-reload", () => {
   assert.ok(helloV.hello.features.includes("self_reload"));
-  assert.equal(helloV.hello.features.at(-1), "self_reload");
   assert.ok(typeof helloV.selfReloadNote === "string" && helloV.selfReloadNote.includes("self_reload"));
   for (const s of [
     "The receiver's self-reload (the feature `self_reload`).",
@@ -2741,4 +2740,52 @@ test("C4 and hello.json hold the feature self_reload, the receiver's self-reload
     "A storage error causes no reload, and the receiver starts as usual.",
     "The daemon takes no action on the feature; it only logs it with the hello's other features.",
   ]) assert.ok(says(C4, s), `C4 says: ${s}`);
+});
+
+// The session cookies (agent-browser C12, the session cookies across a stop): C4's part states the feature, the two
+// requests and answers, the store, the checks, no window, the time, the queue and the size, with the code's values.
+test("the session cookies: C4's part states session_cookies_read and session_cookies_set, the feature, the store, the checks, no window, the time, the queue and the size, with the code's values", async () => {
+  const { MAX_SESSION_COOKIES, SESSION_COOKIES_MS, SESSION_COOKIES_TOO_LARGE } = await import("../agent/session-cookies.js");
+  const { BAD_REQUEST, COOKIES_FAILED } = await import("../agent/act.js");
+  const { FEATURES } = await import("../agent/link.js");
+  const heading = "**The session cookies (`session_cookies_read` and `session_cookies_set`).**";
+  const at = flat(C4).indexOf(heading);
+  assert.ok(at > flat(C4).indexOf("**The storage export (`export_storage`).**"), "C4 has the part, after the storage export");
+  const part = flat(C4).slice(at);
+  for (const s of [
+    "agent-browser `docs/contracts/C12.md`, the session cookies across a stop",
+    "Their only caller is agent-browser's service, from stage 3, on a box whose switch is on (the far side of the native link: above); agentwatch's daemon never sends them.",
+    'A receiver with this part has the feature `"session_cookies"` in its hello\'s `features`. The hello line above and `test/vectors/hello.json` hold it.',
+    "a receiver without it answers `unknown op`.",
+    'Both requests use only the cookie store of the default context, the store with the id `"0"`. They never read or write the off-the-record store',
+    '`{"t":"req","id":"<id>","op":"session_cookies_read"}` -> `{"cookies":[<C2 cookie>]}`',
+    'The receiver reads `cookies.getAll({storeId: "0"})` and `cookies.getAll({storeId: "0", partitionKey: {}})`',
+    "It answers only the cookies whose `session` is `true`, each in C2's form as `act_cookies` answers it",
+    `A Chrome call that fails answers \`${COOKIES_FAILED}\`.`,
+    '`{"t":"req","id":"<id>","op":"session_cookies_set","cookies":[<C2 cookie>]}` -> `{"set":<cookies set>,"failed":<cookies not set>}`',
+    "with the set details of an import (C6 step 1:",
+    "and with no `expirationDate`, so each cookie is a session cookie again. It never removes a cookie",
+    "A cookie that Chrome refuses (a call that fails or that gives no cookie) counts 1 in `failed`",
+    "C6 step 1's measured limit of these details holds here too: a partitioned cookie of an http secure-context test site (`*.localhost`) is not set and counts in `failed`",
+    `\`cookies\` is a list of at most \`MAX_SESSION_COOKIES = ${MAX_SESSION_COOKIES}\` items.`,
+    "its `session` is `true`, and it has no `expirationDate` and no `expires` field.",
+    `A request that breaks one of these rules answers \`${BAD_REQUEST}\` as a whole, and the receiver sets no cookie.`,
+    "Neither request opens a window, attaches the debugger or touches a tab",
+    `The Chrome calls of each request have \`SESSION_COOKIES_MS = ${SESSION_COOKIES_MS}\` (8 s) in all`,
+    "(at 9 s for each request of channel `main` other than `import` and `export_storage`)",
+    "the cookie whose call ran out and each cookie after it count in `failed`, and Chrome can still set the cookie whose call ran out after the answer.",
+    "The wait: from stage 3, agent-browser's service waits at most 8 s for a read and at most 20 s for a set (above).",
+    "A set starts no `cookies.set` call after its answer",
+    `the receiver answers the error \`${SESSION_COOKIES_TOO_LARGE}\` in its place`,
+    "no log line or error of the receiver holds a cookie's name, value or domain, or a count by host",
+  ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
+  assert.ok(says(C4, "From stage 3, agent-browser's service waits at most 8 s for each `session_cookies_read` and at most 20 s for each `session_cookies_set` (agent-browser C12, the session cookies across a stop; the session cookies, below)."));
+  assert.ok(!says(C4, "waits 10 s for each `session_cookies_read`") && !says(C4, "waits 10 s for each of the two requests"), "the old waits are gone");
+  assert.ok(FEATURES.includes("session_cookies") && helloV.hello.features.includes("session_cookies"));
+  assert.equal(helloV.hello.features.at(-1), "session_cookies");
+  assert.ok(typeof helloV.sessionCookiesNote === "string" && helloV.sessionCookiesNote.includes("session_cookies"));
+  const link = read("agent/link.js");
+  assert.match(link, /const DEFAULT_TIMEOUT_MS = 9000;/, "the link's 9 s that the text names");
+  const raw = C4.slice(C4.indexOf(heading));
+  assert.ok(raw.split("\n").every((l) => (l.match(/`/g) ?? []).length % 2 === 0), "no code span over a line break");
 });

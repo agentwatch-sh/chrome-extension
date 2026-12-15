@@ -39,9 +39,12 @@ const MAX_WAITING = 100;
 // windows.create, job_cookies, job_end, the downloads ops on a job's items
 // and downloads.erase), so the service runs a job only with it;
 // "self_reload" says that the receiver reloads itself once when its program
-// is older than its manifest (C4); the service only logs it. A reader
+// is older than its manifest (C4); the service only logs it;
+// "session_cookies" says that it has session_cookies_read and
+// session_cookies_set (C4, the session cookies), so the service reads and
+// sets a profile's session cookies with them and opens no window. A reader
 // tests each feature for membership.
-export const FEATURES = Object.freeze(["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload"]);
+export const FEATURES = Object.freeze(["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload", "session_cookies"]);
 
 // The daemon drops the link at a message over MAX_TO_DAEMON (wire.js). So a
 // bridge res over it goes in parts up to maxResult (C10), any other res over
