@@ -6,6 +6,7 @@ import {
   MAX_SEND_BYTES, buildPayload, byteLength, sendState, resultText, runSend, fetchTargets, userChoices,
   domainOptions, domainChoices, readableSites, visibleStatus, queueSend, resumeSend, PENDING_MS, STALE_MS,
   BOX_TEXT, MOVED_TEXT, SendStop, boxHosts, isBoxSite, boxGetsCookie, KEEPALIVE_MS, readerTooLargeText,
+  fetchSendRepos, REPOS_READ_MS, REPOS_UNREAD_TEXT,
 } from "../operator/send.js";
 import { readPageState } from "../operator/lib/read-page.js";
 import { onSendClick } from "../operator/popup.js";
@@ -1028,4 +1029,171 @@ test("userChoices greys out a user without an agent browser", () => {
     { name: "a", disabled: false, reason: "" },
     { name: "b", disabled: true, reason: "No agent browser on this box for b." },
   ]);
+});
+
+// ---- C9: the repos of a send ----
+
+const ROWS = [
+  { key: "g1", label: "repo one", ticked: true, access: true },
+  { key: "g/2 x", label: "repo two", ticked: false, access: false },
+];
+const reposBody = (over = {}) => ({ domain: "app.localhost", mode: "repos", rows: ROWS, ...over });
+const readRepos = (fetchImpl, ms) => fetchSendRepos(fetchImpl, BOX, "u", "app.localhost", ms);
+
+test("fetchSendRepos posts the site with the login cookie, never follows a redirect, and can be aborted", async () => {
+  let seen;
+  const r = await fetchSendRepos(async (url, init) => {
+    seen = { url, init };
+    return { status: 200, ok: true, json: async () => reposBody() };
+  }, BOX, "a b", "app.localhost");
+  assert.equal(seen.url, BOX + "/api/browser/send-repos?user=a%20b");
+  assert.equal(seen.init.method, "POST");
+  assert.equal(seen.init.credentials, "include");
+  assert.equal(seen.init.redirect, "error");
+  assert.equal(seen.init.headers["Content-Type"], "application/json");
+  assert.equal(seen.init.body, '{"domain":"app.localhost"}');
+  assert.ok(seen.init.signal instanceof AbortSignal);
+  assert.deepEqual(r, { kind: "list", rows: ROWS });
+});
+
+test("fetchSendRepos gives each answer its kind: list, none, login or unread", async () => {
+  const unread = { kind: "unread", text: "The repos could not be read now." };
+  assert.equal(REPOS_UNREAD_TEXT, unread.text);
+  const login = { kind: "login", text: "Log in to box.example.net first.", link: BOX + "/login?next=/browser" };
+  const password = {
+    kind: "login", text: "Log in to box.example.net with your password, then send again.", link: BOX + "/login?next=/browser",
+  };
+  const cases = [
+    [200, reposBody(), { kind: "list", rows: ROWS }],
+    [200, { ok: true, data: reposBody() }, { kind: "list", rows: ROWS }],
+    [200, { domain: "app.localhost", mode: "one", rows: [] }, { kind: "none" }],
+    [200, { ok: true, data: { domain: "app.localhost", mode: "one", rows: [] } }, { kind: "none" }],
+    [200, reposBody({ rows: [] }), { kind: "none" }],
+    [401, {}, login],
+    [403, { error_code: "password_login_required", errmsg: "A test login (a link made with the API token) cannot do this." }, password],
+    [403, { data: { error_code: "password_login_required" } }, password],
+    [403, {}, unread],
+    [404, null, { kind: "none" }],
+    [409, { error_code: "browser_unsupported" }, { kind: "none" }],
+    [409, { error_code: "browser_disabled" }, unread],
+    [503, { error_code: "browser_start_failed" }, unread],
+    [400, { errmsg: "no host name" }, unread],
+    [500, { error: SECRET }, unread],
+    [302, {}, unread],
+  ];
+  for (const [status, body, want] of cases) {
+    assert.deepEqual(await readRepos(reply(status, body)), want, `${status} ${JSON.stringify(body)}`);
+  }
+  // A failed fetch, a redirect refused by fetch, and a body that is not JSON.
+  assert.deepEqual(await readRepos(async () => { throw new TypeError(SECRET); }), unread);
+  assert.deepEqual(await readRepos(async () => ({ status: 200, ok: true, json: async () => { throw new Error(SECRET); } })), unread);
+});
+
+test("fetchSendRepos reads a body of another shape as unread", async () => {
+  const row = ROWS[0];
+  const bodies = [
+    null, "repos", [], {}, { ok: true, data: null },
+    reposBody({ mode: "two" }), reposBody({ mode: undefined }), reposBody({ rows: undefined }), reposBody({ rows: {} }),
+    reposBody({ domain: "other.example" }), reposBody({ domain: undefined }),
+    reposBody({ rows: [null] }), reposBody({ rows: ["g1"] }),
+    reposBody({ rows: [{ ...row, key: "" }] }), reposBody({ rows: [{ ...row, key: 7 }] }),
+    reposBody({ rows: [{ ...row, key: "a,b" }] }), reposBody({ rows: [row, { ...row, label: "again" }] }),
+    reposBody({ rows: [{ ...row, label: undefined }] }), reposBody({ rows: [{ ...row, label: 3 }] }),
+    reposBody({ rows: [{ ...row, ticked: "yes" }] }), reposBody({ rows: [{ ...row, ticked: undefined }] }),
+    reposBody({ rows: [{ ...row, access: 1 }] }), reposBody({ rows: [{ ...row, access: undefined }] }),
+  ];
+  for (const body of bodies) {
+    assert.deepEqual(await readRepos(reply(200, body)), { kind: "unread", text: REPOS_UNREAD_TEXT }, JSON.stringify(body));
+  }
+  // Only the four fields of a row are kept.
+  const r = await readRepos(reply(200, reposBody({ rows: [{ ...row, extra: SECRET }] })));
+  assert.deepEqual(r, { kind: "list", rows: [row] });
+});
+
+test("a read of the repos that runs out is unread, and its fetch is aborted", async () => {
+  assert.equal(REPOS_READ_MS, 10000);
+  let signal;
+  const t0 = Date.now();
+  let r = await readRepos((url, init) => {
+    signal = init.signal;
+    return new Promise(() => {});
+  }, 30);
+  assert.deepEqual(r, { kind: "unread", text: REPOS_UNREAD_TEXT });
+  assert.equal(signal.aborted, true);
+  assert.ok(Date.now() - t0 < 5000);
+  // A body that never ends counts too.
+  r = await readRepos(async (url, init) => {
+    signal = init.signal;
+    return { status: 200, ok: true, json: () => new Promise(() => {}) };
+  }, 30);
+  assert.deepEqual(r, { kind: "unread", text: REPOS_UNREAD_TEXT });
+  assert.equal(signal.aborted, true);
+  // An answer in time is not aborted.
+  r = await readRepos(async (url, init) => {
+    signal = init.signal;
+    return { status: 200, ok: true, json: async () => reposBody() };
+  }, 1000);
+  assert.equal(r.kind, "list");
+  assert.equal(signal.aborted, false);
+});
+
+test("the send carries the picked repos as profiles; without a list its URL is the old one", async () => {
+  const urls = [];
+  const post = async (url) => {
+    urls.push(url);
+    return OK_REPLY();
+  };
+  await sendState(post, { box: BOX, user: "a b", body: "{}", domain: "app.localhost", profiles: ["g1", "g/2 x", "p:é"] });
+  await sendState(post, { box: BOX, user: "a b", body: "{}", domain: "app.localhost" });
+  assert.deepEqual(urls, [
+    BOX + "/api/browser/send?user=a%20b&profiles=g1,g%2F2%20x,p%3A%C3%A9",
+    BOX + "/api/browser/send?user=a%20b",
+  ]);
+});
+
+test("the picked repos wait in the pending send while the popup closes, and reach the POST", async () => {
+  const f = makeFakeChrome();
+  setup(f);
+  const p = onSendClick(f.chrome, { ...TAB, box: BOX, user: "u", profiles: ["g1", "g/2 x"] });
+  // The popup can close now: the pick is in storage.session already.
+  const sets = f.callsTo("storage.session.set");
+  assert.equal(sets.length, 1);
+  assert.deepEqual(sets[0][0].pendingSend.profiles, ["g1", "g/2 x"]);
+  await p;
+  assert.deepEqual(f.storage_.session.pendingSend.profiles, ["g1", "g/2 x"]);
+  f.permissions_.origins = ["*://*.app.localhost/*"];
+  const urls = [];
+  await resumeSend(f.chrome, async (url, ...rest) => {
+    urls.push(url);
+    return OK_REPLY(url, ...rest);
+  });
+  assert.deepEqual(urls, [BOX + "/api/browser/send?user=u&profiles=g1,g%2F2%20x"]);
+  assert.equal(f.storage_.session.lastSend.state, "done");
+  assert.equal("profiles" in f.storage_.session.lastSend, false);
+});
+
+test("a send without a shown list queues no profiles and posts the old URL exactly", async () => {
+  const f = makeFakeChrome();
+  setup(f);
+  f.permissions_.origins = ["*://*.app.localhost/*"];
+  await onSendClick(f.chrome, { ...TAB, box: BOX, user: "u" });
+  assert.equal("profiles" in f.storage_.session.pendingSend, false);
+  const urls = [];
+  await resumeSend(f.chrome, async (url, ...rest) => {
+    urls.push(url);
+    return OK_REPLY(url, ...rest);
+  });
+  assert.deepEqual(urls, [BOX + "/api/browser/send?user=u"]);
+});
+
+test("runSend refuses picked repos that the send cannot take, before any read", async () => {
+  for (const profiles of [[], ["a", "a"], [""], ["a,b"], [7], "g1", null]) {
+    const f = makeFakeChrome();
+    setup(f);
+    const never = async () => { throw new Error("no post"); };
+    await runSend(f.chrome, never, { ...TAB, box: BOX, user: "u", profiles });
+    assert.deepEqual([f.storage_.session.lastSend.state, f.storage_.session.lastSend.text],
+      ["error", "The send request is not valid."], JSON.stringify(profiles));
+    assert.equal(f.callsTo("scripting.executeScript").length, 0);
+  }
 });
