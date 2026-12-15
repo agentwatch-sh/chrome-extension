@@ -277,7 +277,8 @@ stage 3, and on a box whose switch is off, the daemon is the party, as below.
   service waits 120 s for `export_storage` (the storage export, below). The act's caller waits 10 s for `act_rules`,
   `act_cookies` and `act_end`, and 10 s for `pay_cookies_copy` and `pay_merchant_block`. The fetch's caller waits 10 s
   for `fetch_end`. The job's caller waits 10 s for `job_cookies` and for each `job_end`. From stage 3, agent-browser's
-  service waits 10 s for each `session_cookies_read` and each `session_cookies_set` (the session cookies, below).
+  service waits at most 8 s for each `session_cookies_read` and at most 20 s for each `session_cookies_set`
+  (agent-browser C12, the session cookies across a stop; the session cookies, below).
 - The receiver's self-reload (the feature `self_reload`). The receiver's program holds its own version
   (`PROGRAM_VERSION` in `agent/sw.js`). The worker registers its listeners first. Then, before the receiver's
   startup and before the native port connects, it compares that version with the manifest's version. When they
@@ -921,8 +922,9 @@ them.
 - The time. The Chrome calls of each request have `SESSION_COOKIES_MS = 8000` (8 s) in all, so the answer comes before
   the link answers `timeout` (at 9 s for each request of channel `main` other than `import` and `export_storage`). A
   read whose calls run out answers `cookies failed`. A set whose calls run out starts no more `cookies.set` calls: the
-  cookie whose call ran out and each cookie after it count in `failed`. The wait: from stage 3, agent-browser's service
-  waits 10 s for each of the two requests (above).
+  cookie whose call ran out and each cookie after it count in `failed`, and Chrome can still set the cookie whose call
+  ran out after the answer. The wait: from stage 3, agent-browser's service waits at most 8 s for a read and at most
+  20 s for a set (above).
 - The queue. Channel `main` runs one request at a time (above), so the two requests wait behind an `import` or an
   `export_storage` that runs, and an `import` that comes after a set waits until the set answered. A set starts no
   `cookies.set` call after its answer, so a later `import` does not race the set's calls: only a call that ran out

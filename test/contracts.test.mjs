@@ -2773,12 +2773,14 @@ test("the session cookies: C4's part states session_cookies_read and session_coo
     "Neither request opens a window, attaches the debugger or touches a tab",
     `The Chrome calls of each request have \`SESSION_COOKIES_MS = ${SESSION_COOKIES_MS}\` (8 s) in all`,
     "(at 9 s for each request of channel `main` other than `import` and `export_storage`)",
-    "the cookie whose call ran out and each cookie after it count in `failed`.",
+    "the cookie whose call ran out and each cookie after it count in `failed`, and Chrome can still set the cookie whose call ran out after the answer.",
+    "The wait: from stage 3, agent-browser's service waits at most 8 s for a read and at most 20 s for a set (above).",
     "A set starts no `cookies.set` call after its answer",
     `the receiver answers the error \`${SESSION_COOKIES_TOO_LARGE}\` in its place`,
     "no log line or error of the receiver holds a cookie's name, value or domain, or a count by host",
   ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
-  assert.ok(says(C4, "From stage 3, agent-browser's service waits 10 s for each `session_cookies_read` and each `session_cookies_set` (the session cookies, below)."));
+  assert.ok(says(C4, "From stage 3, agent-browser's service waits at most 8 s for each `session_cookies_read` and at most 20 s for each `session_cookies_set` (agent-browser C12, the session cookies across a stop; the session cookies, below)."));
+  assert.ok(!says(C4, "waits 10 s for each `session_cookies_read`") && !says(C4, "waits 10 s for each of the two requests"), "the old waits are gone");
   assert.ok(FEATURES.includes("session_cookies") && helloV.hello.features.includes("session_cookies"));
   assert.equal(helloV.hello.features.at(-1), "session_cookies");
   assert.ok(typeof helloV.sessionCookiesNote === "string" && helloV.sessionCookiesNote.includes("session_cookies"));
