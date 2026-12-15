@@ -216,7 +216,9 @@ class Live:
         st = self.ctl(op="daemon_state")
         self.r.add("receiver links up and says hello", bool(ok), "stub daemon socket: link event, then hello",
                    version=st.get("hello"))
-        self.r.add('the hello says features ["scopes", "act", "fetch", "pay"]', st.get("features") == ["scopes", "act", "fetch", "pay"],
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "vectors", "hello.json"), encoding="utf-8") as f:
+            features = json.load(f)["hello"]["features"]
+        self.r.add("the hello says the features of test/vectors/hello.json", st.get("features") == features,
                    "stub daemon socket: the hello's features", features=st.get("features"))
         self.agent_tab()
         ping = self.ctl(op="ping")
@@ -1104,10 +1106,93 @@ class Live:
         self.close_tab(dtab)
         self.allow(base)
 
+    def session_cookies(self) -> None:
+        """The session cookies of the default store (C4; receiver 0.3.29): session_cookies_read gives the default
+        context's session cookies in C2's form (a partitioned one with its partitionKey), never a persistent one;
+        session_cookies_set sets each cookie as a session cookie and counts a cookie that Chrome refuses; neither
+        opens a window or a tab. Made-up cookie values only; the driver prints cookie names, never a value."""
+        hellos = [e for e in self.ctl.events(0) if e["kind"] == "hello"]
+        features = (hellos[-1].get("features") or []) if hellos else []
+        self.r.add("the hello lists the feature session_cookies", "session_cookies" in features, "stub daemon's hello",
+                   features=features)
+        base = sorted(set(self.ctl(op="daemon_state")["allow"]))
+        self.allow(base + ["sesscook.localhost"])
+        host = "www.sesscook.localhost"
+        m = self.ctl.mark()
+        tab = self.new_tab(self.site("sesscook", "/p/sc-page"))
+        loaded = self.ctl.wait(m, 10, kind="page", page_kind="page-load", page="/p/sc-page")
+        self.cdp(tab, "Runtime.evaluate", {"expression": (
+            "document.cookie = 'aw_sc_session=test-sc-value-1; path=/';"
+            " document.cookie = 'aw_sc_keep=test-sc-value-2; path=/; max-age=3600';"
+            " document.cookie = 'aw_sc_part=test-sc-value-3; path=/; Secure; SameSite=None; Partitioned'; 1")})
+
+        def page_names() -> list[str]:
+            r = self.cdp(tab, "Runtime.evaluate", {"expression": "document.cookie.split('; ').map((s) => s.split('=')[0]).join(',')",
+                                                    "returnByValue": True})
+            return sorted(x for x in str(((r.get("data") or {}).get("result") or {}).get("value") or "").split(",") if x)
+
+        def tab_ids() -> list:
+            return sorted(t.get("id") for t in (self.bridge("tabs.query", {}).get("data") or []))
+
+        def of_site(answer: dict) -> dict:
+            got = (answer.get("data") or {}).get("cookies") or []
+            return {c.get("name"): c for c in got if str(c.get("domain", "")).lstrip(".").endswith("sesscook.localhost")}
+
+        shown = page_names()
+        self.r.add("the page sets a session cookie, a persistent one and (when Chrome takes it) a partitioned session one",
+                   bool(loaded) and "aw_sc_session" in shown and "aw_sc_keep" in shown, "server page log; document.cookie (names only)",
+                   names=shown)
+        before = tab_ids()
+        m1 = self.ctl.mark()
+        rd = self.ctl(op="session_cookies", call="session_cookies_read")
+        mine = of_site(rd)
+        got = (rd.get("data") or {}).get("cookies") or []
+        part = mine.get("aw_sc_part")
+        part_ok = ("aw_sc_part" not in shown) or bool(part and (part.get("partitionKey") or {}).get("topLevelSite"))
+        self.r.add("session_cookies_read answers the default store's session cookies in C2's form, never a persistent one",
+                   rd.get("ok") is True and "aw_sc_session" in mine and "aw_sc_keep" not in mine and part_ok
+                   and all(c.get("session") is True and "expirationDate" not in c for c in got),
+                   "stub daemon's main request (names only)", names=sorted(mine), partitioned=bool(part), error=rd.get("error"))
+        sent = [
+            {"name": "aw_sc_set", "value": "test-sc-value-4", "domain": host, "hostOnly": True, "path": "/", "secure": False,
+             "httpOnly": True, "sameSite": "lax", "session": True},
+            {"name": "aw_sc_wide", "value": "test-sc-value-5", "domain": ".sesscook.localhost", "hostOnly": False, "path": "/",
+             "secure": False, "httpOnly": False, "sameSite": "unspecified", "session": True},
+            # Chrome refuses a __Host- cookie that is not secure.
+            {"name": "__Host-aw_sc_refused", "value": "test-sc-value-6", "domain": host, "hostOnly": True, "path": "/",
+             "secure": False, "httpOnly": False, "sameSite": "lax", "session": True},
+        ]
+        st = self.ctl(op="session_cookies", call="session_cookies_set", fields={"cookies": sent})
+        self.r.add("session_cookies_set sets each cookie and counts the one that Chrome refuses in failed",
+                   st.get("ok") is True and st.get("data") == {"set": 2, "failed": 1}, "stub daemon's main request",
+                   answer=st.get("data"), error=st.get("error"))
+        if part:
+            # C6 step 1's measured limit of the import's set details: the url is https:// for a secure cookie, and a
+            # partitioned cookie of an http *.localhost page does not move with it. An https site is not affected.
+            pst = self.ctl(op="session_cookies", call="session_cookies_set", fields={"cookies": [{**part, "value": "test-sc-value-7"}]})
+            self.r.add("a partitioned cookie of an http *.localhost page: the import's limit of C6 step 1 holds (failed 1)",
+                       pst.get("ok") is True and pst.get("data") == {"set": 0, "failed": 1}, "stub daemon's main request",
+                       answer=pst.get("data"), error=pst.get("error"))
+        again = of_site(self.ctl(op="session_cookies", call="session_cookies_read"))
+        set_ok = all(n in again and again[n].get("session") is True for n in ("aw_sc_set", "aw_sc_wide"))
+        set_ok = set_ok and again.get("aw_sc_set", {}).get("hostOnly") is True and again.get("aw_sc_wide", {}).get("hostOnly") is False
+        set_ok = set_ok and "__Host-aw_sc_refused" not in again and (not part or bool((again.get("aw_sc_part") or {}).get("partitionKey")))
+        shown2 = page_names()
+        self.r.add("the set cookies are session cookies of the default store: the read gives them, and the page sees the one that is not httpOnly",
+                   set_ok and "aw_sc_wide" in shown2 and "aw_sc_set" not in shown2, "stub daemon's main request; document.cookie (names only)",
+                   names=sorted(again), page=shown2)
+        created = [e for e in self.ctl.events(m1) if e["kind"] == "bridge-ev" and e.get("ev") == "tabs.onCreated"]
+        after = tab_ids()
+        self.r.add("neither request opens a window or a tab", before == after and not created,
+                   "tabs.query before and after; the bridge's tabs.onCreated events", tabs_before=len(before), tabs_after=len(after),
+                   created=len(created))
+        self.close_tab(tab)
+        self.allow(base)
+
 
 CASES = ["link", "stub_refusals", "static_block", "agent_old_state", "operator_list", "add_box", "operator_setup", "popup_before_login",
          "box_login", "keep_before", "send_s1", "keep_after", "nav_cases", "allowlist_change", "service_worker", "sw_removed", "big30", "big33",
-         "bridge_info", "nav_header", "frame_rule", "hold", "hold_import", "popup_opener", "act"]
+         "bridge_info", "nav_header", "frame_rule", "hold", "hold_import", "popup_opener", "act", "session_cookies"]
 
 
 def main() -> int:
