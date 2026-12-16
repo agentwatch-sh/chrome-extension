@@ -975,9 +975,11 @@ each such set opens a window. Their only caller is agent-browser's service, from
   form, as the `hosts` of `bridge.mergeGuard` (C10): a string that C5's entry rules (`normalizeEntry`) take and give
   back unchanged, so it is lowercase, in punycode, with no trailing dot, of at least two labels and no IP address. A
   request that breaks one of these rules answers `bad request` as a whole, and the receiver removes no cookie. The
-  error holds no field of the request. The caller sends no public suffix: from stage 3, agent-browser's service takes
-  its hosts from the programs that agentwatch gives it, and agentwatch refuses a public suffix as a program's host
-  (agent-browser C12, the programs). The receiver has no list of public suffixes.
+  error holds no field of the request. From stage 3 the caller is agent-browser's service, which takes its hosts from
+  the programs that agentwatch gives it: agentwatch refuses the public suffixes of its short list, and the operator's
+  Allow of the program's hosts is the check that remains (agent-browser C12, the programs). The receiver has no list
+  of public suffixes, and a `cookies_remove` on such a host only removes cookies: it gives no cookie to its caller and
+  sends none to a site.
 - No window. No request of the three opens a window, attaches the debugger or touches a tab: the receiver's worker
   calls `chrome.cookies` only. So the three requests work in a Chrome with no window (for example one started with
   `--no-startup-window`).
