@@ -82,6 +82,7 @@ export function makeFakeChrome() {
     tabs_: [],
     cookies_: [],
     cookieDomains: null, // the domain filter of cookies.getAll: null, "chrome" or "partitioned-all" (see cookies.getAll)
+    liveCookies: false, // true: cookies.set and cookies.remove change cookies_ as Chrome does (see cookies.remove)
     impl: {},
     autoNavigate: true,
     paused: new Map(), // requestId -> {tabId, url}
@@ -302,8 +303,41 @@ export function makeFakeChrome() {
         structuredClone(fake.cookieStores_.filter((x) => x.id === "0" || fake.tabs_.some((t) => t.incognito === true)))),
       getPartitionKey: rec("cookies.getPartitionKey", async () =>
         fake.partitionKey ? { partitionKey: fake.partitionKey } : {}),
-      set: rec("cookies.set", async (details) => ({ ...details })),
-      remove: rec("cookies.remove", async (details) => ({ ...details })),
+      // With fake.liveCookies a set replaces the cookie of its name, domain, path and partition key in cookies_.
+      set: rec("cookies.set", async (details) => {
+        if (!fake.liveCookies) return { ...details };
+        const u = new URL(details.url);
+        const domain = details.domain === undefined ? u.hostname : (details.domain.startsWith(".") ? details.domain : "." + details.domain);
+        const c = {
+          name: details.name, value: details.value, domain, hostOnly: details.domain === undefined, path: details.path ?? "/",
+          secure: details.secure === true, httpOnly: details.httpOnly === true, sameSite: details.sameSite ?? "unspecified",
+          session: details.expirationDate === undefined, storeId: details.storeId ?? "0",
+          ...(details.expirationDate === undefined ? {} : { expirationDate: details.expirationDate }),
+          ...(details.partitionKey ? { partitionKey: structuredClone(details.partitionKey) } : {}),
+        };
+        const same = (x) => x.name === c.name && x.domain === c.domain && x.path === c.path && (x.storeId ?? "0") === c.storeId &&
+          JSON.stringify(x.partitionKey ?? null) === JSON.stringify(c.partitionKey ?? null);
+        fake.cookies_ = [...fake.cookies_.filter((x) => !same(x)), c];
+        return { ...c };
+      }),
+      // With fake.liveCookies a remove takes, as Chromium's CookieDeletionFilter with url and cookie_name, each cookie of
+      // its name that a request to its URL would carry (domain, path and secure match; the same partition key), and
+      // answers null when it took none.
+      remove: rec("cookies.remove", async (details) => {
+        if (!fake.liveCookies) return { ...details };
+        const u = new URL(details.url);
+        const host = u.hostname, path = u.pathname || "/";
+        const carried = (c) => {
+          const d = c.domain.replace(/^\./, "");
+          const domainOk = c.hostOnly ? host === d : host === d || host.endsWith("." + d);
+          const pathOk = path === c.path || (path.startsWith(c.path) && (c.path.endsWith("/") || path[c.path.length] === "/"));
+          return c.name === details.name && (c.storeId ?? "0") === (details.storeId ?? "0") && domainOk && pathOk &&
+            (!c.secure || u.protocol === "https:") && (c.partitionKey?.topLevelSite ?? null) === (details.partitionKey?.topLevelSite ?? null);
+        };
+        const gone = fake.cookies_.filter(carried);
+        fake.cookies_ = fake.cookies_.filter((c) => !carried(c));
+        return gone.length ? { url: details.url, name: details.name, storeId: details.storeId ?? "0" } : null;
+      }),
     },
     debugger: {
       attach: rec("debugger.attach", async ({ tabId }) => {

@@ -42,9 +42,11 @@ const MAX_WAITING = 100;
 // is older than its manifest (C4); the service only logs it;
 // "session_cookies" says that it has session_cookies_read and
 // session_cookies_set (C4, the session cookies), so the service reads and
-// sets a profile's session cookies with them and opens no window. A reader
-// tests each feature for membership.
-export const FEATURES = Object.freeze(["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload", "session_cookies"]);
+// sets a profile's session cookies with them and opens no window;
+// "cookies_keep" says that session_cookies_set takes expires and that it has
+// cookies_remove (C4, the session cookies), so the service keeps a program's
+// sign-ins on disk with them. A reader tests each feature for membership.
+export const FEATURES = Object.freeze(["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload", "session_cookies", "cookies_keep"]);
 
 // The daemon drops the link at a message over MAX_TO_DAEMON (wire.js). So a
 // bridge res over it goes in parts up to maxResult (C10), any other res over

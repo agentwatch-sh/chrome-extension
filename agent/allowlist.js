@@ -20,7 +20,7 @@ import { importState } from "./importer.js";
 import { receiver } from "./receiver.js";
 import { REMOVAL_WAIT_MS } from "./removals.js";
 import { listCovers, parseScopes, shrinks } from "./scopes.js";
-import { readSessionCookies, setSessionCookies } from "./session-cookies.js";
+import { readSessionCookies, removeCookies, setSessionCookies } from "./session-cookies.js";
 import { tabUrl } from "./tabs.js";
 import { removeWorkers } from "./workers.js";
 
@@ -66,6 +66,7 @@ export function mainOps(chrome) {
     // The session cookies of the default store (C4; session-cookies.js).
     session_cookies_read: (req) => readSessionCookies(chrome, req, receiver(chrome).clock),
     session_cookies_set: (req) => setSessionCookies(chrome, req, receiver(chrome).clock),
+    cookies_remove: (req) => removeCookies(chrome, req, receiver(chrome).clock),
   };
 }
 
