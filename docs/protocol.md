@@ -882,10 +882,11 @@ on (the far side of the native link: above); agentwatch's daemon never sends it 
 **The session cookies (`session_cookies_read`, `session_cookies_set` and `cookies_remove`).** Chrome drops a
 profile's session cookies (the cookies with no expiry) at each stop of its Chrome. From stage 3, agent-browser's
 service keeps them across its stops of a repo profile's Chrome (agent-browser `docs/contracts/C12.md`, the session
-cookies across a stop): it reads them before the stop and sets them again at the next start. In a program's profile
-it also sets the session cookies of the program's hosts again as persistent cookies (`expires`, below), so that
-Chrome keeps them on disk, reads those back to renew their end (`ends`, below), and it removes the cookies of a host
-that leaves the program (`cookies_remove`, below).
+cookies across a stop): it reads them before the stop and sets them again at the next start. In a repo profile and
+in a program's profile it also sets the session cookies again as persistent cookies (`expires`, below), so that
+Chrome keeps them on disk (in a program's profile only those of the program's hosts), and it reads those back to
+renew their end (`ends`, below). In a program's profile it also removes the cookies of a host that leaves the program
+(`cookies_remove`, below).
 These three requests of channel `main` do the read, the set and the removal with `chrome.cookies`, with no window. A
 service without them uses CDP on a tab session of its own in a fetch window (C10), and on a Mac each such read and
 each such set opens a window. Their only caller is agent-browser's service, from stage 3, on a box whose switch is on
