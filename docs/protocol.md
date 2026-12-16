@@ -915,9 +915,9 @@ each such set opens a window. Their only caller is agent-browser's service, from
   Chrome call. With it, the answer also holds each persistent cookie of the store `"0"` whose `expirationDate` is
   within `END_MATCH_S = 0.001` seconds of an item of `ends`, in C2's form as `act_cookies` answers it: `session`
   `false` and its `expirationDate`. No other persistent cookie is in the answer. The ends that the caller asks for are
-  its own form of an end: agent-browser's service gives each cookie that it keeps the end "the start of a UTC day + 31
-  days + 0.5 s" (agent-browser C12, the session cookies across a stop). An HTTP `Expires` date has whole seconds, so
-  the half second marks the service's own ends, and a site's own persistent cookie does not match one.
+  its own form of an end: from stage 3, agent-browser's service gives each cookie that it keeps the end "the start of
+  a UTC day + 31 days + 0.5 s" (agent-browser C12, the session cookies across a stop). An HTTP `Expires` date has
+  whole seconds, so the half second marks such an end, and a site's own persistent cookie does not match one.
 - `session_cookies_set`:
   `{"t":"req","id":"<id>","op":"session_cookies_set","cookies":[<C2 cookie>]}` -> `{"set":<cookies set>,"failed":<cookies not set>}`.
   The receiver calls `cookies.set` for each cookie in the store `"0"`, with the set details of an import (C6 step 1:
@@ -974,9 +974,9 @@ each such set opens a window. Their only caller is agent-browser's service, from
   form, as the `hosts` of `bridge.mergeGuard` (C10): a string that C5's entry rules (`normalizeEntry`) take and give
   back unchanged, so it is lowercase, in punycode, with no trailing dot, of at least two labels and no IP address. A
   request that breaks one of these rules answers `bad request` as a whole, and the receiver removes no cookie. The
-  error holds no field of the request. The caller sends no public suffix: agent-browser's service takes its hosts from
-  the programs that agentwatch gives it, and agentwatch refuses a public suffix as a program's host (agent-browser
-  C12, the programs). The receiver has no list of public suffixes.
+  error holds no field of the request. The caller sends no public suffix: from stage 3, agent-browser's service takes
+  its hosts from the programs that agentwatch gives it, and agentwatch refuses a public suffix as a program's host
+  (agent-browser C12, the programs). The receiver has no list of public suffixes.
 - No window. No request of the three opens a window, attaches the debugger or touches a tab: the receiver's worker
   calls `chrome.cookies` only. So the three requests work in a Chrome with no window (for example one started with
   `--no-startup-window`).
