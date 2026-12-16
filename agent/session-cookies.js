@@ -2,7 +2,7 @@
 // or name holds a cookie's name, value or domain, or a host of cookies_remove.
 import { call } from "./attach.js";
 import { BAD_REQUEST, COOKIES_FAILED, toPayloadCookie } from "./act.js";
-import { dedupe, inScope, toRemoveDetails, toSetDetails } from "./lib/cookies.js";
+import { cookieKey, dedupe, toRemoveDetails, toSetDetails } from "./lib/cookies.js";
 import { normalizeEntry } from "./lib/domains.js";
 import { jsonTooLarge } from "./wire.js";
 
@@ -10,6 +10,13 @@ export const MAX_SESSION_COOKIES = 10000;
 // Chrome caps a cookie's end at 400 days after its set.
 export const MAX_EXPIRES_AHEAD_S = 400 * 24 * 60 * 60;
 export const MAX_REMOVE_HOSTS = 64;
+export const MAX_READ_ENDS = 64;
+// Chrome keeps an end in microseconds; the caller's ends carry a half second (C4, the field ends).
+export const END_MATCH_S = 0.001;
+// The two parts of SESSION_COOKIES_MS of a cookies_remove: the first read and the removals, then the second read and the
+// set-backs.
+export const COOKIES_REMOVE_MS = 6000;
+export const COOKIES_RESTORE_MS = 2000;
 // Below the link's answer "timeout" for a main request (link.js, 9 s), so a set starts no cookies.set call after its
 // answer, when the queue's next request (an import) can run.
 export const SESSION_COOKIES_MS = 8000;
@@ -33,12 +40,26 @@ function isSessionCookie(c) {
 
 // A host in C5's form, as bridge.mergeGuard takes it.
 const isHost = (h) => typeof h === "string" && normalizeEntry(h).ok && normalizeEntry(h).entry === h;
+const hostList = (v, min) => Array.isArray(v) && v.length >= min && v.length <= MAX_REMOVE_HOSTS && v.every(isHost);
 
 function goodExpires(x, nowMs) {
   return typeof x === "number" && Number.isFinite(x) && x * 1000 > nowMs && x - nowMs / 1000 <= MAX_EXPIRES_AHEAD_S;
 }
 
-function budget(opts) {
+const goodEnds = (v, nowMs) => Array.isArray(v) && v.length >= 1 && v.length <= MAX_READ_ENDS && v.every((x) => goodExpires(x, nowMs));
+
+/**
+ * agent-browser's cookie rule (its seed.ts cookieFor): Chrome would send the cookie to `host` or to a host under it. A
+ * host-only cookie (a domain with no leading ".") goes to its host only; a domain cookie to its domain and each host under it.
+ */
+export function cookieFor(c, host) {
+  const d = c.domain.replace(/^\./, "").toLowerCase();
+  const match = (a, b) => a === b || a.endsWith("." + b);
+  if (!c.domain.startsWith(".")) return match(d, host);
+  return match(d, host) || match(host, d);
+}
+
+function budget(opts, ms = SESSION_COOKIES_MS) {
   const setTimer = opts.setTimer || ((fn, ms) => setTimeout(fn, ms));
   const clearTimer = opts.clearTimer || ((h) => clearTimeout(h));
   const b = { over: false };
@@ -47,7 +68,7 @@ function budget(opts) {
     handle = setTimer(() => {
       b.over = true;
       reject(new Error("out"));
-    }, SESSION_COOKIES_MS);
+    }, ms);
   });
   out.catch(() => {});
   b.within = (fn) => {
@@ -68,10 +89,13 @@ async function readStore(chrome, time) {
 }
 
 export async function readSessionCookies(chrome, req, opts = {}) {
+  const ends = Object.hasOwn(req, "ends") ? req.ends : null;
+  if (Object.hasOwn(req, "ends") && !goodEnds(ends, (opts.now ?? Date.now)())) throw new Error(BAD_REQUEST);
+  const ours = (c) => ends !== null && c.session !== true && typeof c.expirationDate === "number" && ends.some((e) => Math.abs(c.expirationDate - e) <= END_MATCH_S);
   const time = budget(opts);
   let cookies;
   try {
-    cookies = (await readStore(chrome, time)).filter((c) => c.session === true).map(toPayloadCookie);
+    cookies = (await readStore(chrome, time)).filter((c) => c.session === true || ours(c)).map(toPayloadCookie);
   } catch {
     throw new Error(COOKIES_FAILED);
   } finally {
@@ -105,23 +129,46 @@ export async function setSessionCookies(chrome, req, opts = {}) {
 
 export async function removeCookies(chrome, req, opts = {}) {
   const hosts = req.hosts;
-  if (!Array.isArray(hosts) || hosts.length < 1 || hosts.length > MAX_REMOVE_HOSTS || !hosts.every(isHost)) throw new Error(BAD_REQUEST);
-  const time = budget(opts);
-  let removed = 0;
+  const keep = Object.hasOwn(req, "keep") ? req.keep : [];
+  if (!hostList(hosts, 1) || !hostList(keep, 0)) throw new Error(BAD_REQUEST);
+  const first = budget(opts, COOKIES_REMOVE_MS);
+  let before;
   let doomed;
   try {
     try {
-      doomed = (await readStore(chrome, time)).filter((c) => hosts.some((h) => inScope(c, h)));
+      before = await readStore(chrome, first);
     } catch {
       throw new Error(COOKIES_FAILED);
     }
+    doomed = before.filter((c) => hosts.some((h) => cookieFor(c, h)) && !keep.some((k) => cookieFor(c, k)));
     for (const c of doomed) {
-      if (time.over) break;
-      const ok = await time.within(() => chrome.cookies.remove({ ...toRemoveDetails(c), storeId: DEFAULT_STORE })).then(Boolean, () => false);
-      if (ok) removed += 1;
+      if (first.over) break;
+      // Chrome removes each cookie of this name that a request to this URL would carry: the second read finds the others.
+      await first.within(() => chrome.cookies.remove({ ...toRemoveDetails(c), storeId: DEFAULT_STORE })).catch(() => null);
     }
   } finally {
-    time.end();
+    first.end();
   }
-  return { removed, failed: doomed.length - removed };
+  const second = budget(opts, COOKIES_RESTORE_MS);
+  try {
+    let after;
+    try {
+      after = await readStore(chrome, second);
+    } catch {
+      throw new Error(COOKIES_FAILED);
+    }
+    const present = new Set(after.map(cookieKey));
+    const inSet = new Set(doomed.map(cookieKey));
+    const names = new Set(doomed.map((c) => c.name));
+    for (const c of before) {
+      if (second.over) break;
+      const k = cookieKey(c);
+      if (inSet.has(k) || !names.has(c.name) || present.has(k)) continue;
+      await second.within(() => chrome.cookies.set({ ...toSetDetails(c), storeId: DEFAULT_STORE })).catch(() => null);
+    }
+    const removed = doomed.filter((c) => !present.has(cookieKey(c))).length;
+    return { removed, failed: doomed.length - removed };
+  } finally {
+    second.end();
+  }
 }

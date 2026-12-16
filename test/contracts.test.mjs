@@ -2012,7 +2012,7 @@ test("C4 states the act's three requests with their shapes, their checks in orde
     "The shared vector: `test/vectors/act.json`",
   ]) assert.ok(says(act, s), `C4 says: ${s}`);
   assert.ok(says(C4, "The act's caller waits 10 s for `act_rules`, `act_cookies` and `act_end`, and 10 s for `pay_cookies_copy` and `pay_merchant_block`."));
-  assert.ok(says(C4, "(`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the card payment's pay act requests, below, a local scope's `\"*\"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope's `\"*\"` in the repo shape, below, the triggered jobs' job window, below, the receiver's self-reload, below, the session cookies, below, and the kept cookies of a program's profile, below: the field `expires` of `session_cookies_set` and the request `cookies_remove`)"));
+  assert.ok(says(C4, "(`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the card payment's pay act requests, below, a local scope's `\"*\"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope's `\"*\"` in the repo shape, below, the triggered jobs' job window, below, the receiver's self-reload, below, the session cookies, below, and the kept cookies of a program's profile, below: the field `expires` of `session_cookies_set`, the field `ends` of `session_cookies_read` and the request `cookies_remove`)"));
   for (const e of actV.errors.main) assert.ok(act.includes("`" + e + "`"), `C4 names the error ${e}`);
   assert.deepEqual(actV.features, helloV.hello.features);
 });
@@ -2585,7 +2585,7 @@ test("the blanket profile (board ab-4wh): C4's part states the feature blanket, 
     'The shared vectors: `test/vectors/scopes.json` holds objects with `"*"` (also a remote scope\'s) and a sweep with `"*"`, and `test/vectors/hello.json` the feature.',
   ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
   // The receiver 0.3.16 (board ab-4wh.2): the hello line and its vector hold the feature; the old texts of T1 are gone.
-  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload","session_cookies","cookies_keep"]') && says(C4, 'a local scope\'s `"*"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope\'s `"*"` in the repo shape, below, the triggered jobs\' job window, below, the receiver\'s self-reload, below, the session cookies, below, and the kept cookies of a program\'s profile, below: the field `expires` of `session_cookies_set` and the request `cookies_remove`);'));
+  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload","session_cookies","cookies_keep"]') && says(C4, 'a local scope\'s `"*"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope\'s `"*"` in the repo shape, below, the triggered jobs\' job window, below, the receiver\'s self-reload, below, the session cookies, below, and the kept cookies of a program\'s profile, below: the field `expires` of `session_cookies_set`, the field `ends` of `session_cookies_read` and the request `cookies_remove`);'));
   assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload", "session_cookies", "cookies_keep"]);
   for (const old of ["get it with the receiver 0.3.16 (board ab-4wh.2)", "and C5 gets its rule with that build", "as a list's frame rule loads them", "board ab-4wh.2 adds the objects with"]) assert.ok(!says(C4, old), `the old text is gone: ${old}`);
   // C5 states the public rules with the code's values.
@@ -2760,7 +2760,7 @@ test("the session cookies: C4's part states session_cookies_read and session_coo
     'The three requests use only the cookie store of the default context, the store with the id `"0"`. They never read or write the off-the-record store',
     '`{"t":"req","id":"<id>","op":"session_cookies_read"}` -> `{"cookies":[<C2 cookie>]}`',
     'The receiver reads `cookies.getAll({storeId: "0"})` and `cookies.getAll({storeId: "0", partitionKey: {}})`',
-    "It answers only the cookies whose `session` is `true`, each in C2's form as `act_cookies` answers it",
+    "Without `ends` (below) it answers only the cookies whose `session` is `true`, each in C2's form as `act_cookies` answers it",
     `A Chrome call that fails answers \`${COOKIES_FAILED}\`.`,
     '`{"t":"req","id":"<id>","op":"session_cookies_set","cookies":[<C2 cookie>]}` -> `{"set":<cookies set>,"failed":<cookies not set>}`',
     "with the set details of an import (C6 step 1:",
@@ -2794,29 +2794,42 @@ test("the session cookies: C4's part states session_cookies_read and session_coo
 // feature cookies_keep, the field expires of session_cookies_set with its bounds, and cookies_remove with its checks
 // and answer, with the code's values.
 test("the kept cookies of a program's profile: C4 states the feature cookies_keep, expires with its bounds and cookies_remove, with the code's values", async () => {
-  const { MAX_EXPIRES_AHEAD_S, MAX_REMOVE_HOSTS, SESSION_COOKIES_MS } = await import("../agent/session-cookies.js");
+  const { COOKIES_REMOVE_MS, COOKIES_RESTORE_MS, END_MATCH_S, MAX_EXPIRES_AHEAD_S, MAX_READ_ENDS, MAX_REMOVE_HOSTS, SESSION_COOKIES_MS } = await import("../agent/session-cookies.js");
   const { BAD_REQUEST, COOKIES_FAILED } = await import("../agent/act.js");
   const { FEATURES } = await import("../agent/link.js");
   const heading = "**The session cookies (`session_cookies_read`, `session_cookies_set` and `cookies_remove`).**";
   const part = flat(C4).slice(flat(C4).indexOf(heading));
   for (const s of [
-    "In a program's profile it also sets the session cookies of the program's hosts again as persistent cookies (`expires`, below), so that Chrome keeps them on disk, and it removes the cookies of a host that leaves the program (`cookies_remove`, below).",
-    'The feature `"cookies_keep"` (the receiver 0.3.30): a receiver with it also takes the field `expires` of `session_cookies_set` and the request `cookies_remove`. The hello line above and `test/vectors/hello.json` hold it.',
-    "The caller sends `expires` and `cookies_remove` only to such a receiver. A receiver without it answers `cookies_remove` `unknown op`, and it ignores `expires`, so it sets session cookies.",
+    "In a repo profile and in a program's profile it also sets the session cookies again as persistent cookies (`expires`, below), so that Chrome keeps them on disk (in a program's profile only those of the program's hosts), and it reads those back to renew their end (`ends`, below). In a program's profile it also removes the cookies of a host that leaves the program (`cookies_remove`, below).",
+    'The feature `"cookies_keep"` (the receiver 0.3.30): a receiver with it also takes the field `expires` of `session_cookies_set`, the field `ends` of `session_cookies_read` and the request `cookies_remove`. The hello line above and `test/vectors/hello.json` hold it.',
+    "The caller sends `expires`, `ends` and `cookies_remove` only to such a receiver. A receiver without it answers `cookies_remove` `unknown op`, it ignores `expires`, so it sets session cookies, and it ignores `ends`, so its read gives session cookies only.",
     '`{"t":"req","id":"<id>","op":"session_cookies_set","cookies":[<C2 cookie>],"expires":<seconds>}`, with the same answer.',
     "With it, the receiver sets each cookie as above, but with `expirationDate` = `expires`, so each cookie is a persistent cookie with that end.",
     `When the request has the field \`expires\`, it is a finite number, later than the receiver's clock and at most \`MAX_EXPIRES_AHEAD_S = ${MAX_EXPIRES_AHEAD_S}\` seconds (400 days, Chrome's own cap of a cookie's end) after it.`,
     `Any other value (a string, \`null\`, a time that is not finite, a past time or a time over the cap) answers \`${BAD_REQUEST}\` as a whole, and the receiver sets no cookie.`,
-    '`{"t":"req","id":"<id>","op":"cookies_remove","hosts":["<host>",...]}` -> `{"removed":<cookies removed>,"failed":<cookies not removed>}`.',
-    "for each cookie, session or persistent, whose domain without its leading dot is one of `hosts` or ends with `.` and one of them.",
-    "A cookie of a parent domain of a host (`.example.com` for the host `app.example.com`), a cookie of another host and each cookie of another store stay.",
-    `A read that fails answers \`${COOKIES_FAILED}\`, and the receiver removes no cookie.`,
-    `\`hosts\` is a list of 1 to \`MAX_REMOVE_HOSTS = ${MAX_REMOVE_HOSTS}\` items.`,
+    '`{"t":"req","id":"<id>","op":"cookies_remove","hosts":["<host>",...],"keep":["<host>",...]}` -> `{"removed":<cookies removed>,"failed":<cookies not removed>}`.',
+    "The removal set is each cookie, session or persistent, that a host of `hosts` gets by agent-browser's cookie rule and that no host of `keep` gets by it.",
+    "So a host gets a host-only cookie whose domain is the host or a host under it, and a domain cookie whose domain without its leading dot is the host, a host under it or a parent domain of the host (`.example.com` for the host `app.example.com`).",
+    "The rule reads the cookie's own domain only: a cookie of another site that is partitioned under a top-level site of a host of `hosts` stays, and so does each cookie of another store.",
+    "the URL of the cookie's domain and path (`https://` for a secure cookie, else `http://`), its name, and its `partitionKey` when it has one.",
+    "`cookies.remove` takes a URL and a name, and Chrome removes each cookie of that name that a request to that URL would carry (Chromium's `CookieDeletionFilter` with `url` and `cookie_name`)",
+    "and it sets back each cookie that is outside the removal set, has the name of a cookie of the set and is gone: with its own values and the set details of an import (C6 step 1), with its own `expirationDate` when it has one.",
+    "`removed` counts the cookies of the set that are gone after the calls, also one whose own call gave no details because an earlier call took it; `failed` counts the cookies of the set that are still there.",
+    `A first read that fails answers \`${COOKIES_FAILED}\`, and the receiver removes no cookie. A second read that fails also answers \`${COOKIES_FAILED}\`: the removals of the call took place, and no cookie is set back.`,
+    `\`hosts\` is a list of 1 to \`MAX_REMOVE_HOSTS = ${MAX_REMOVE_HOSTS}\` items, and \`keep\`, when the request has it, is a list of 0 to \`MAX_REMOVE_HOSTS\` items.`,
     "a string that C5's entry rules (`normalizeEntry`) take and give back unchanged",
     `A request that breaks one of these rules answers \`${BAD_REQUEST}\` as a whole, and the receiver removes no cookie.`,
+    "The caller sends no public suffix: from stage 3, agent-browser's service takes its hosts from the programs that agentwatch gives it, and agentwatch refuses a public suffix as a program's host",
     `The Chrome calls of each request have \`SESSION_COOKIES_MS = ${SESSION_COOKIES_MS}\` (8 s) in all`,
-    "one whose removals run out starts no more `cookies.remove` calls, and the cookie whose call ran out and each cookie after it count in `failed`.",
+    `A \`cookies_remove\` has \`COOKIES_REMOVE_MS = ${COOKIES_REMOVE_MS}\` of those 8 s for its first read and its removals, and \`COOKIES_RESTORE_MS = ${COOKIES_RESTORE_MS}\` for its second read and its set-backs.`,
+    "Removals that run out start no more `cookies.remove` calls; the second read then counts each cookie of the set as above. A second read that runs out answers `cookies failed`, and set-backs that run out start no more `cookies.set` calls.",
+    '`{"t":"req","id":"<id>","op":"session_cookies_read","ends":[<seconds>,...]}`, with the same answer.',
+    `\`ends\` is a list of 1 to \`MAX_READ_ENDS = ${MAX_READ_ENDS}\` items, each a finite number of seconds since the Unix epoch, later than the receiver's clock and at most \`MAX_EXPIRES_AHEAD_S\` (below) after it.`,
+    `With it, the answer also holds each persistent cookie of the store \`"0"\` whose \`expirationDate\` is within \`END_MATCH_S = ${END_MATCH_S}\` seconds of an item of \`ends\`, in C2's form as \`act_cookies\` answers it: \`session\` \`false\` and its \`expirationDate\`. No other persistent cookie is in the answer.`,
+    'from stage 3, agent-browser\'s service gives each cookie that it keeps the end "the start of a UTC day + 31 days + 0.5 s"',
+    "An HTTP `Expires` date has whole seconds, so the half second marks such an end, and a site's own persistent cookie does not match one.",
   ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
+  assert.deepEqual([COOKIES_REMOVE_MS + COOKIES_RESTORE_MS, SESSION_COOKIES_MS], [8000, 8000]);
   assert.equal(MAX_EXPIRES_AHEAD_S, 400 * 24 * 60 * 60);
   assert.ok(FEATURES.includes("cookies_keep") && helloV.hello.features.includes("cookies_keep"));
   assert.equal(helloV.hello.features.at(-1), "cookies_keep");

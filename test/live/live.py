@@ -1190,9 +1190,60 @@ class Live:
         self.allow(base)
 
 
+    def cookies_keep(self) -> None:
+        """The kept cookies of a program's profile (C4; receiver 0.3.30, the feature cookies_keep): session_cookies_set with
+        expires makes a persistent cookie with that end; session_cookies_read with ends gives it back, and with another
+        fraction of a second it does not; cookies_remove with keep removes its target, and a same-name cookie of a parent
+        domain that Chrome's remove takes with it is back after the call. Made-up values only; the driver prints names."""
+        hellos = [e for e in self.ctl.events(0) if e["kind"] == "hello"]
+        last = hellos[-1] if hellos else {}
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "agent", "manifest.json"), encoding="utf-8") as f:
+            version = json.load(f)["version"]
+        self.r.add("the hello has the manifest's version and the feature cookies_keep", last.get("version") == version and "cookies_keep" in (last.get("features") or []),
+                   "stub daemon's hello", version=last.get("version"), features=last.get("features"))
+        site = "cookkeep.localhost"
+        now = time.time()
+        end = now - (now % 86400) + 31 * 86400 + 0.5
+
+        def mine(answer: dict) -> dict:
+            got = (answer.get("data") or {}).get("cookies") or []
+            return {"%s@%s" % (c.get("name"), c.get("domain")): c for c in got if str(c.get("domain", "")).lstrip(".").endswith(site)}
+
+        def call(name: str, **fields: object) -> dict:
+            return self.ctl(op="session_cookies", call=name, fields=fields)
+
+        keep = {"name": "aw_ck_keep", "value": "test-ck-value-1", "domain": "www." + site, "hostOnly": True, "path": "/", "secure": False,
+                "httpOnly": True, "sameSite": "lax", "session": True}
+        st = call("session_cookies_set", cookies=[keep], expires=end)
+        plain = mine(call("session_cookies_read"))
+        back = mine(call("session_cookies_read", ends=[end]))
+        other = mine(call("session_cookies_read", ends=[end + 0.25]))
+        got = back.get("aw_ck_keep@www." + site) or {}
+        self.r.add("session_cookies_set with expires gives a persistent cookie with that end; the read with ends gives it back, the read without ends or with another fraction does not",
+                   st.get("data") == {"set": 1, "failed": 0} and not plain and got.get("session") is False
+                   and abs(float(got.get("expirationDate") or 0) - end) <= 0.001 and not other,
+                   "stub daemon's main requests (names only)", answer=st.get("data"), plain=sorted(plain), back=sorted(back), other=sorted(other),
+                   end_delta=(abs(float(got.get("expirationDate") or 0) - end) if got else None))
+        twin = [
+            {"name": "aw_ck_twin", "value": "test-ck-value-2", "domain": "app." + site, "hostOnly": True, "path": "/", "secure": False,
+             "httpOnly": False, "sameSite": "lax", "session": True},
+            {"name": "aw_ck_twin", "value": "test-ck-value-3", "domain": "." + site, "hostOnly": False, "path": "/", "secure": False,
+             "httpOnly": False, "sameSite": "lax", "session": True},
+        ]
+        st2 = call("session_cookies_set", cookies=twin)
+        before = mine(call("session_cookies_read", ends=[end]))
+        rm = call("cookies_remove", hosts=["app." + site], keep=["www." + site])
+        after = mine(call("session_cookies_read", ends=[end]))
+        self.r.add("cookies_remove with keep removes the target, and the parent domain's same-name cookie is back after the call; the kept host's cookie stays",
+                   st2.get("data") == {"set": 2, "failed": 0} and "aw_ck_twin@app." + site in before and "aw_ck_twin@." + site in before
+                   and rm.get("data") == {"removed": 1, "failed": 0} and "aw_ck_twin@app." + site not in after and "aw_ck_twin@." + site in after
+                   and "aw_ck_keep@www." + site in after,
+                   "stub daemon's main requests (names only)", answer=rm.get("data"), error=rm.get("error"), before=sorted(before), after=sorted(after))
+        call("cookies_remove", hosts=[site])
+
 CASES = ["link", "stub_refusals", "static_block", "agent_old_state", "operator_list", "add_box", "operator_setup", "popup_before_login",
          "box_login", "keep_before", "send_s1", "keep_after", "nav_cases", "allowlist_change", "service_worker", "sw_removed", "big30", "big33",
-         "bridge_info", "nav_header", "frame_rule", "hold", "hold_import", "popup_opener", "act", "session_cookies"]
+         "bridge_info", "nav_header", "frame_rule", "hold", "hold_import", "popup_opener", "act", "session_cookies", "cookies_keep"]
 
 
 def main() -> int:

@@ -1130,10 +1130,10 @@ def control(world: World, req: dict) -> object:
         fields = req.get("fields") if isinstance(req.get("fields"), dict) else {}
         return world.daemon.request(call, **fields)
     if op == "session_cookies":
-        # The session cookies of the default store (C4): session_cookies_read and session_cookies_set. The read's
+        # The session cookies of the default store (C4): session_cookies_read, session_cookies_set and cookies_remove. The read's
         # answer holds made-up cookie values; it goes to the driver only, never into a log.
         call = str(req.get("call"))
-        if call not in ("session_cookies_read", "session_cookies_set"):
+        if call not in ("session_cookies_read", "session_cookies_set", "cookies_remove"):
             return {"error": "not a session cookies request"}
         fields = req.get("fields") if isinstance(req.get("fields"), dict) else {}
         return world.daemon.request(call, **fields)
