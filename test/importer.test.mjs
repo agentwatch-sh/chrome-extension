@@ -164,8 +164,10 @@ test("the import follows C6 in order and sums the counts", async () => {
   assert.deepEqual(relevant.map(describeCall), [
     "tabs.query", // the removal queue's item
     "tabs.query", // the step's second read: no tab of the origin is open
-    "cookies.getAll", "cookies.getAll",
+    "cookies.getAll", "cookies.getAll", // the domain and its subdomains
+    "cookies.getAll", "cookies.getAll", // the store "0" before the removals
     "cookies.remove", "cookies.remove",
+    "cookies.getAll", "cookies.getAll", // the store "0" after them: nothing to set back
     "cookies.set", "cookies.set",
     "windows.getAll", // the normal windows of the default context
     "tabs.create",
@@ -190,8 +192,11 @@ test("the import follows C6 in order and sums the counts", async () => {
   ]);
   assert.deepEqual(f.callsTo("browsingData.remove"), [[{ origins: ["https://www.app.localhost"] }, { serviceWorkers: true }]]);
 
-  // Cookie reads: the domain, then every partition.
-  assert.deepEqual(f.callsTo("cookies.getAll"), [[{ domain: "app.localhost" }], [{ domain: "app.localhost", partitionKey: {} }]]);
+  // Cookie reads: the domain, then every partition; then the store "0" before and after the removals.
+  assert.deepEqual(f.callsTo("cookies.getAll"), [
+    [{ domain: "app.localhost" }], [{ domain: "app.localhost", partitionKey: {} }],
+    [{ storeId: "0" }], [{ storeId: "0", partitionKey: {} }], [{ storeId: "0" }], [{ storeId: "0", partitionKey: {} }],
+  ]);
   // The unpartitioned cookie came back from both reads and is removed once.
   assert.deepEqual(f.callsTo("cookies.remove").map((a) => a[0]), [
     { url: "https://app.localhost/", name: "old" },
@@ -393,6 +398,150 @@ test("a cookie read that fails rejects with cookies and opens no tab", async () 
     throw new Error("read failed " + SECRET);
   };
   await rejectsWith(importState(f.chrome, makeState(), opts()), "cookies");
+  assert.equal(f.callsTo("tabs.create").length, 0);
+});
+
+// C6 step 1, the set-back. With f.liveCookies, cookies.remove takes each cookie of its name that a request to its URL
+// would carry, as Chrome does: also a same-name cookie of a parent domain, which the import must never touch. The
+// import's reads filter by domain, as Chrome's do (cookieDomains "chrome").
+const TWIN_ORIGIN = "https://app.example.com";
+const twinState = (cookies) => makeState({ domain: "app.example.com", origin: TWIN_ORIGIN, url: TWIN_ORIGIN + "/", cookies });
+function liveChrome(cookies) {
+  const f = makeFakeChrome();
+  f.liveCookies = true;
+  f.cookieDomains = "chrome";
+  f.cookies_ = structuredClone(cookies);
+  return f;
+}
+const twinCookie = (over) => ({
+  name: "sid", value: SECRET + "-twin", domain: ".example.com", hostOnly: false, path: "/", secure: true, httpOnly: false,
+  sameSite: "no_restriction", session: false, expirationDate: 2000000000.5, ...over,
+});
+const appCookie = (over) => ({
+  name: "sid", value: SECRET + "-old", domain: "app.example.com", hostOnly: true, path: "/", secure: true, httpOnly: true,
+  sameSite: "lax", session: true, ...over,
+});
+const sentSid = (over) => appCookie({ value: SECRET + "-new", ...over });
+const storeOf = (f) => f.cookies_.map((c) => [c.name, c.domain, c.path, c.value, c.expirationDate ?? null]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+
+test("an import of app.example.com sets back the same-name cookie of the parent domain .example.com that its removal took, with its own value, path and end, before the sent cookie; cookies_removed counts only the removal set; a cookie of another name is never touched", async () => {
+  const f = liveChrome([appCookie(), twinCookie(), twinCookie({ name: "other", value: SECRET + "-other" })]);
+  const result = await importState(f.chrome, twinState([sentSid()]), opts());
+  assert.deepEqual([result.cookies_removed, result.cookies_out_of_scope, result.cookies_set, result.errors], [1, 0, 1, []]);
+  assert.deepEqual(f.callsTo("cookies.remove").map(([d]) => d), [{ url: "https://app.example.com/", name: "sid" }]);
+  assert.deepEqual(f.callsTo("cookies.set").map(([d]) => d), [
+    {
+      url: "https://example.com/", name: "sid", value: SECRET + "-twin", path: "/", secure: true, httpOnly: false,
+      sameSite: "no_restriction", domain: ".example.com", expirationDate: 2000000000.5, storeId: "0",
+    },
+    { url: "https://app.example.com/", name: "sid", value: SECRET + "-new", path: "/", secure: true, httpOnly: true, sameSite: "lax" },
+  ], "the twin goes back first, then the sent cookie");
+  assert.deepEqual(storeOf(f), [
+    ["other", ".example.com", "/", SECRET + "-other", 2000000000.5],
+    ["sid", ".example.com", "/", SECRET + "-twin", 2000000000.5],
+    ["sid", "app.example.com", "/", SECRET + "-new", null],
+  ]);
+  noSecret(result);
+});
+
+test("the set-back of a shorter-path twin: a removal on /app takes the same-name cookie of .example.com on /, which comes back on /; one on a longer path is not taken and gets no set", async () => {
+  const f = liveChrome([
+    appCookie({ path: "/app" }),
+    twinCookie({ session: true, expirationDate: undefined, value: SECRET + "-short" }),
+    twinCookie({ path: "/app/deep", value: SECRET + "-long" }),
+  ]);
+  const result = await importState(f.chrome, twinState([sentSid({ path: "/app" })]), opts());
+  assert.deepEqual([result.cookies_removed, result.cookies_set, result.errors], [1, 1, []]);
+  assert.deepEqual(f.callsTo("cookies.remove").map(([d]) => d), [{ url: "https://app.example.com/app", name: "sid" }]);
+  assert.deepEqual(f.callsTo("cookies.set").map(([d]) => d), [
+    { url: "https://example.com/", name: "sid", value: SECRET + "-short", path: "/", secure: true, httpOnly: false, sameSite: "no_restriction", domain: ".example.com", storeId: "0" },
+    { url: "https://app.example.com/app", name: "sid", value: SECRET + "-new", path: "/app", secure: true, httpOnly: true, sameSite: "lax" },
+  ]);
+  assert.deepEqual(storeOf(f), [
+    ["sid", ".example.com", "/", SECRET + "-short", null],
+    ["sid", ".example.com", "/app/deep", SECRET + "-long", 2000000000.5],
+    ["sid", "app.example.com", "/app", SECRET + "-new", null],
+  ]);
+});
+
+test("the set-back of the host-only/domain twins of the parent: a removal of the domain cookie .app.example.com takes the domain twin .example.com, which comes back, and not the host-only twin example.com, which gets no set", async () => {
+  const f = liveChrome([
+    appCookie({ domain: ".app.example.com", hostOnly: false }),
+    twinCookie({ domain: "example.com", hostOnly: true, value: SECRET + "-host" }),
+    twinCookie({ value: SECRET + "-dom" }),
+  ]);
+  const result = await importState(f.chrome, twinState([sentSid({ domain: ".app.example.com", hostOnly: false })]), opts());
+  assert.deepEqual([result.cookies_removed, result.cookies_set, result.errors], [1, 1, []]);
+  assert.deepEqual(f.callsTo("cookies.remove").map(([d]) => d), [{ url: "https://app.example.com/", name: "sid" }]);
+  assert.deepEqual(f.callsTo("cookies.set").map(([d]) => [d.url, d.domain, d.value]), [
+    ["https://example.com/", ".example.com", SECRET + "-dom"],
+    ["https://app.example.com/", ".app.example.com", SECRET + "-new"],
+  ]);
+  assert.deepEqual(storeOf(f), [
+    ["sid", ".app.example.com", "/", SECRET + "-new", null],
+    ["sid", ".example.com", "/", SECRET + "-dom", 2000000000.5],
+    ["sid", "example.com", "/", SECRET + "-host", 2000000000.5],
+  ]);
+});
+
+test("the set-back takes only a cookie of a name of the removal set: one of another name that is gone after the removals (a page took it meanwhile) stays gone; a set-back that fails is silent", async () => {
+  const f = makeFakeChrome();
+  const store = [appCookie(), twinCookie(), twinCookie({ name: "page-own" })];
+  let storeReads = 0;
+  f.impl["cookies.getAll"] = async (filter) => {
+    if (filter.partitionKey) return [];
+    if (filter.domain) return [structuredClone(store[0])];
+    storeReads += 1;
+    return storeReads === 1 ? structuredClone(store) : [];
+  };
+  f.impl["cookies.set"] = (d) => {
+    if (d.storeId === "0") throw new Error("refused " + d.value);
+    return Promise.resolve({ ...d });
+  };
+  const result = await importState(f.chrome, twinState([sentSid()]), opts());
+  assert.deepEqual(f.callsTo("cookies.set").map(([d]) => [d.name, d.url]), [["sid", "https://example.com/"], ["sid", "https://app.example.com/"]]);
+  assert.deepEqual([result.cookies_removed, result.cookies_set, result.errors], [1, 1, []]);
+  noSecret(result);
+});
+
+test("a store read of the set-back that fails fails the step cookies: before the removals no cookie is removed; after them no cookie is set back and no sent cookie is set", async () => {
+  for (const failing of [1, 2]) {
+    const f = makeFakeChrome();
+    let storeReads = 0;
+    f.impl["cookies.getAll"] = async (filter) => {
+      if (filter.partitionKey) return [];
+      if (filter.domain) return [appCookie()];
+      storeReads += 1;
+      if (storeReads === failing) throw new Error("read failed " + SECRET);
+      return storeReads === 1 ? [appCookie(), twinCookie()] : [];
+    };
+    await rejectsWith(importState(f.chrome, twinState([sentSid()]), opts()), "cookies");
+    assert.equal(f.callsTo("cookies.remove").length, failing - 1);
+    assert.equal(f.callsTo("cookies.set").length, 0);
+    assert.equal(f.callsTo("tabs.create").length, 0);
+  }
+});
+
+test("an import whose step deadline runs out during the set-back starts no more Chrome call: no next set-back and no sent cookie", async () => {
+  const f = liveChrome([appCookie({ path: "/app" }), twinCookie(), twinCookie({ path: "/app" })]);
+  const timers = fakeTimers();
+  let release;
+  const gate = new Promise((r) => (release = r));
+  f.impl["cookies.set"] = async (d) => {
+    await gate;
+    return { ...d };
+  };
+  const p = importState(f.chrome, twinState([sentSid({ path: "/app" })]), opts(timers));
+  await settle();
+  const atDeadline = f.callsTo("cookies.set").map(([d]) => [d.domain, d.path]);
+  const getAlls = f.callsTo("cookies.getAll").length;
+  timers.pending(20000)[0].fn();
+  await rejectsWith(p, "cookies");
+  release();
+  await settle();
+  assert.deepEqual(atDeadline, [[".example.com", "/"]], "the first set-back ran when the deadline came");
+  assert.equal(f.callsTo("cookies.set").length, 1, "no second set-back and no sent cookie");
+  assert.equal(f.callsTo("cookies.getAll").length, getAlls);
   assert.equal(f.callsTo("tabs.create").length, 0);
 });
 

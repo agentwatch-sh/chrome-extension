@@ -2097,6 +2097,20 @@ test("C4 and C6 state that the receiver removes, answers and copies only the coo
   assert.ok(says(C6, "The removal takes only a cookie whose domain without a leading dot is covered by `domain` (C2's rule for a sent cookie), also when a read of Chrome gives more: such a cookie stays, and the answer's `cookies_out_of_scope` counts it (measured on Chromium 156.0.8078.108: both reads give only the cookies of `domain` and its subdomains, so the count is 0; board ab-dkr)."));
 });
 
+test("C6 step 1 states the set-back of a same-name cookie that a removal of the import took outside the removal set, as cookies_remove does", () => {
+  for (const s of [
+    "The removal's trap and the set-back, as in `cookies_remove` (C4). `cookies.remove` takes a URL and a name, and Chrome removes each cookie of that name that a request to that URL would carry (Chromium's `CookieDeletionFilter` with `url` and `cookie_name`): also a cookie of the same name of a parent domain or of a shorter path, and the host-only or domain twin.",
+    "one outside the set is, for example, a cookie of the same name of `.example.com` for an import of `app.example.com`.",
+    'So when the removal set is not empty, the receiver reads the store `"0"` as `session_cookies_read` reads it (C4: `cookies.getAll({storeId: "0"})` and `cookies.getAll({storeId: "0", partitionKey: {}})`, each cookie once), after the two reads above and before the removals, and again after the removals.',
+    'The store `"0"` is the store that the import writes: its `cookies.getAll`, `cookies.remove` and `cookies.set` calls name no store, and the receiver\'s worker runs in the default context.',
+    'Then, before it sets the sent cookies, the receiver sets back in the store `"0"` each cookie of the first of these reads that is outside the removal set, has the name of a cookie of the set and is not in the second read: with its own values and the set details of an import (above), with its own `expirationDate` when it has one.',
+    "A set-back cookie counts nowhere in the answer: `cookies_removed` counts only cookies of the removal set, and `cookies_set` only sent cookies.",
+    "A set-back that fails is silent, as in `cookies_remove`: the cookie stays gone, and no count and no `errors` entry holds it.",
+    'A read that fails fails the step ("cookies"): before the removals, the receiver removes no cookie; after them, the removals took place, and the receiver sets back no cookie and sets no sent cookie.',
+    "The step's deadline (step 5) holds for these reads and the set-backs too: after it, the step starts no more Chrome calls.",
+  ]) assert.ok(says(C6, s), `C6 says: ${s.slice(0, 120)}`);
+});
+
 test("C10 states the act window: the mark and the pair rule, the steps of windows.create, the act tab's scope, the exclusions, windows.get, what still reaches the relay, the end and the limits", () => {
   const part = C10.slice(C10.indexOf("**The act window (board ab-v16.97.3).**"), C10.indexOf("**Removals and the last window (board ab-v16.41).**"));
   assert.ok(part.length > 1000, "C10 has the part");

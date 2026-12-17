@@ -81,12 +81,23 @@ function budget(opts, ms = SESSION_COOKIES_MS) {
 }
 
 // Every cookie of the default store, partitioned or not, each once.
-async function readStore(chrome, time) {
+export async function readStore(chrome, time) {
   const plain = await time.within(() => chrome.cookies.getAll({ storeId: DEFAULT_STORE }));
   const parted = await time.within(() => chrome.cookies.getAll({ storeId: DEFAULT_STORE, partitionKey: {} }));
   if (!Array.isArray(plain) || !Array.isArray(parted)) throw new Error(COOKIES_FAILED);
   return dedupe([...plain, ...parted]).filter((c) => (c.storeId ?? DEFAULT_STORE) === DEFAULT_STORE);
 }
+
+// cookies.remove takes each cookie of its name that a request to its URL would carry (Chromium's CookieDeletionFilter
+// with url and cookie_name): also one of a parent domain or a shorter path, and the host-only or domain twin.
+export function takenBeside(before, after, set) {
+  const present = new Set(after.map(cookieKey));
+  const inSet = new Set(set.map(cookieKey));
+  const names = new Set(set.map((c) => c.name));
+  return before.filter((c) => !inSet.has(cookieKey(c)) && names.has(c.name) && !present.has(cookieKey(c)));
+}
+
+export const setBackDetails = (c) => ({ ...toSetDetails(c), storeId: DEFAULT_STORE });
 
 export async function readSessionCookies(chrome, req, opts = {}) {
   const ends = Object.hasOwn(req, "ends") ? req.ends : null;
@@ -157,15 +168,11 @@ export async function removeCookies(chrome, req, opts = {}) {
     } catch {
       throw new Error(COOKIES_FAILED);
     }
-    const present = new Set(after.map(cookieKey));
-    const inSet = new Set(doomed.map(cookieKey));
-    const names = new Set(doomed.map((c) => c.name));
-    for (const c of before) {
+    for (const c of takenBeside(before, after, doomed)) {
       if (second.over) break;
-      const k = cookieKey(c);
-      if (inSet.has(k) || !names.has(c.name) || present.has(k)) continue;
-      await second.within(() => chrome.cookies.set({ ...toSetDetails(c), storeId: DEFAULT_STORE })).catch(() => null);
+      await second.within(() => chrome.cookies.set(setBackDetails(c))).catch(() => null);
     }
+    const present = new Set(after.map(cookieKey));
     const removed = doomed.filter((c) => !present.has(cookieKey(c))).length;
     return { removed, failed: doomed.length - removed };
   } finally {
