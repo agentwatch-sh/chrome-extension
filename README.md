@@ -91,10 +91,13 @@ login. An agent cannot start a send.
    the tab's host and stops at the site's registrable domain (Chrome's public
    suffix list), so it never offers a domain such as `co.uk`.
    When the box's agent browser keeps one profile for each repo, the popup
-   also lists that user's repos under **Repos**; the repos that get the send
-   by default are ticked. Tick the repos that get this send. A repo marked
-   "(access off)" gets the send only when you tick it. **Send** stays off
-   until one repo is ticked.
+   also shows the list **Repo or program** under User: that user's repos and
+   programs. Choose the one that gets this send. When two or more get the
+   send by default, the list starts at **All N**, which names them and sends
+   to all of them; when one does, the list starts at it. A repo marked
+   "(access off)" gets the send only when you choose it. When none gets the
+   send by default, the list starts at "Pick a repo or program", and
+   **Send** stays off until you choose one.
 3. Click **Send**. At the first send of a site, Chrome asks for access to it
    and closes the popup. Click **Allow**; the send goes on without the popup.
 4. Open the popup again to see the result: the domain and the counts

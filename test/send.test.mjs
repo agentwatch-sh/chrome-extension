@@ -9,7 +9,7 @@ import {
   fetchSendRepos, REPOS_READ_MS, REPOS_UNREAD_TEXT,
 } from "../operator/send.js";
 import { readPageState } from "../operator/lib/read-page.js";
-import { onSendClick } from "../operator/popup.js";
+import { RepoPick, onSendClick } from "../operator/popup.js";
 import { parseBoxOrigin, addBox, removeBox } from "../operator/options.js";
 import { makeFakeChrome } from "./fake-chrome.mjs";
 
@@ -1170,6 +1170,79 @@ test("the picked repos wait in the pending send while the popup closes, and reac
   assert.deepEqual(urls, [BOX + "/api/browser/send?user=u&profiles=g1,g%2F2%20x"]);
   assert.equal(f.storage_.session.lastSend.state, "done");
   assert.equal("profiles" in f.storage_.session.lastSend, false);
+});
+
+test("the dropdown's choice reaches the POST: one program, or All with the ticked keys", async () => {
+  const PROG = "prog-0123456789abcdef";
+  const rows = [
+    { key: "g1", label: "repo one", ticked: true, access: true },
+    { key: "g/2 x", label: "repo two", ticked: true, access: true },
+    { key: PROG, label: "Program site-reader", ticked: false, access: true },
+  ];
+  const pick = new RepoPick({
+    read: (box, user, domain) => fetchSendRepos(async () => ({
+      status: 200, ok: true, json: async () => ({ ok: true, data: { domain, mode: "repos", rows } }),
+    }), box, user, domain),
+    chosen: () => ({ box: BOX, user: "u", domain: "app.localhost" }),
+    render: () => {},
+  });
+  const sent = async (profiles) => {
+    const f = makeFakeChrome();
+    setup(f);
+    f.permissions_.origins = ["*://*.app.localhost/*"];
+    await onSendClick(f.chrome, { ...TAB, box: BOX, user: "u", profiles });
+    const urls = [];
+    await resumeSend(f.chrome, async (url, ...rest) => {
+      urls.push(url);
+      return OK_REPLY(url, ...rest);
+    });
+    assert.equal(f.storage_.session.lastSend.state, "done");
+    return urls;
+  };
+  await pick.load();
+  assert.equal(pick.state.options[0].text, "All 2: repo one, repo two");
+  assert.deepEqual(await sent(pick.profiles()), [BOX + "/api/browser/send?user=u&profiles=g1,g%2F2%20x"]);
+  pick.choose(3);
+  assert.deepEqual(pick.profiles(), [PROG]);
+  assert.deepEqual(await sent(pick.profiles()), [BOX + "/api/browser/send?user=u&profiles=" + PROG]);
+});
+
+test("a row with its access off, chosen alone, gets the send and the same result line as a row with access on", async () => {
+  const rows = [
+    { key: "g1", label: "repo one", ticked: true, access: true },
+    { key: "g3", label: "repo three", ticked: true, access: false },
+  ];
+  const pick = new RepoPick({
+    read: async () => ({ kind: "list", rows }),
+    chosen: () => ({ box: BOX, user: "u", domain: "app.localhost" }),
+    render: () => {},
+  });
+  await pick.load();
+  const sent = async (profiles) => {
+    const f = makeFakeChrome();
+    setup(f);
+    f.permissions_.origins = ["*://*.app.localhost/*"];
+    await onSendClick(f.chrome, { ...TAB, box: BOX, user: "u", profiles });
+    const urls = [];
+    await resumeSend(f.chrome, async (url, ...rest) => {
+      urls.push(url);
+      return OK_REPLY(url, ...rest);
+    });
+    const last = f.storage_.session.lastSend;
+    return { urls, state: last.state, line: visibleStatus(last, "app.localhost").text };
+  };
+  assert.deepEqual(pick.state.options.map((o) => o.text), ["repo one", "repo three (access off)"]);
+  assert.deepEqual(pick.profiles(), ["g1"]);
+  const on = await sent(pick.profiles());
+  pick.choose(1);
+  assert.deepEqual(pick.profiles(), ["g3"]);
+  const off = await sent(pick.profiles());
+  assert.deepEqual(off.urls, [BOX + "/api/browser/send?user=u&profiles=g3"]);
+  assert.equal(off.state, "done");
+  assert.equal(on.state, "done");
+  assert.equal(off.line,
+    "Sent app.localhost to box.example.net: 1 cookies, 0 storage keys, 0 databases (0 records), 0 cache entries.");
+  assert.equal(off.line, on.line);
 });
 
 test("a send without a shown list queues no profiles and posts the old URL exactly", async () => {
