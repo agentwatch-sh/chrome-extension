@@ -19,6 +19,7 @@
 import { toSetDetails, toRemoveDetails, inScope, dedupe } from "./lib/cookies.js";
 import { normalizeEntry, covers } from "./lib/domains.js";
 import { replacePageState } from "./page-state.js";
+import { readStore, setBackDetails, takenBeside } from "./session-cookies.js";
 import { tabUrl } from "./tabs.js";
 import { receiver } from "./receiver.js";
 
@@ -108,24 +109,46 @@ async function replaceCookies(chrome, state, signal) {
   const goOn = () => {
     if (signal.aborted) throw new Error("aborted");
   };
+  const time = {
+    within: (fn) => {
+      goOn();
+      return fn();
+    },
+  };
   const errors = [];
   goOn();
   const unpartitioned = await chrome.cookies.getAll({ domain: state.domain });
   goOn();
   const partitioned = await chrome.cookies.getAll({ domain: state.domain, partitionKey: {} });
-  const found = [...unpartitioned, ...partitioned];
+  const found = dedupe([...unpartitioned, ...partitioned]);
+  const doomed = found.filter((c) => scopedTo(c, state.domain));
+  const outOfScope = found.length - doomed.length;
+  // A removal also takes a same-name cookie that a request to its URL carries, for example one of a parent domain,
+  // which no read above gives: the store's reads before and after find it (C6 step 1, the set-back).
+  const before = doomed.length > 0 ? await readStore(chrome, time) : [];
   let removed = 0;
-  let outOfScope = 0;
-  for (const c of dedupe(found)) {
-    if (!scopedTo(c, state.domain)) {
-      outOfScope += 1;
-      continue;
-    }
+  for (const c of doomed) {
     goOn();
     try {
       if (await chrome.cookies.remove(toRemoveDetails(c))) removed += 1;
     } catch {
       errors.push("cookie " + cookieName(c) + ": not removed");
+    }
+  }
+  if (doomed.length > 0) {
+    let after = null;
+    try {
+      after = await readStore(chrome, time);
+    } catch {
+      // C6 step 1: no set-back then. One from the first read alone could overwrite a newer value that a page set.
+    }
+    for (const c of after === null ? [] : takenBeside(before, after, doomed)) {
+      goOn();
+      try {
+        await chrome.cookies.set(setBackDetails(c));
+      } catch {
+        // C6 step 1: a set-back that fails is silent, as in cookies_remove.
+      }
     }
   }
   let set = 0;
