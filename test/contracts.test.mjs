@@ -2106,7 +2106,8 @@ test("C6 step 1 states the set-back of a same-name cookie that a removal of the 
     'Then, before it sets the sent cookies, the receiver sets back in the store `"0"` each cookie of the first of these reads that is outside the removal set, has the name of a cookie of the set and is not in the second read: with its own values and the set details of an import (above), with its own `expirationDate` when it has one.',
     "A set-back cookie counts nowhere in the answer: `cookies_removed` counts only cookies of the removal set, and `cookies_set` only sent cookies.",
     "A set-back that fails is silent, as in `cookies_remove`: the cookie stays gone, and no count and no `errors` entry holds it.",
-    'A read that fails fails the step ("cookies"): before the removals, the receiver removes no cookie; after them, the removals took place, and the receiver sets back no cookie and sets no sent cookie.',
+    'A first read that fails fails the step ("cookies"), and the receiver removes no cookie. A second read that fails does not fail the step: the removals took place, the receiver sets back no cookie, and it still sets the sent cookies.',
+    "It does not set back the cookies of the first read without the second read, because a page can have set a newer value of such a cookie in the meantime. A cookie that the removals took outside the set then stays gone, and, as for a set-back that fails, no count and no `errors` entry holds it.",
     "The step's deadline (step 5) holds for these reads and the set-backs too: after it, the step starts no more Chrome calls.",
   ]) assert.ok(says(C6, s), `C6 says: ${s.slice(0, 120)}`);
 });

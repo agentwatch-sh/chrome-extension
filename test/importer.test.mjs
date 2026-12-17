@@ -504,22 +504,67 @@ test("the set-back takes only a cookie of a name of the removal set: one of anot
   noSecret(result);
 });
 
-test("a store read of the set-back that fails fails the step cookies: before the removals no cookie is removed; after them no cookie is set back and no sent cookie is set", async () => {
-  for (const failing of [1, 2]) {
-    const f = makeFakeChrome();
-    let storeReads = 0;
-    f.impl["cookies.getAll"] = async (filter) => {
-      if (filter.partitionKey) return [];
-      if (filter.domain) return [appCookie()];
-      storeReads += 1;
-      if (storeReads === failing) throw new Error("read failed " + SECRET);
-      return storeReads === 1 ? [appCookie(), twinCookie()] : [];
-    };
-    await rejectsWith(importState(f.chrome, twinState([sentSid()]), opts()), "cookies");
-    assert.equal(f.callsTo("cookies.remove").length, failing - 1);
-    assert.equal(f.callsTo("cookies.set").length, 0);
-    assert.equal(f.callsTo("tabs.create").length, 0);
-  }
+// The fake's store reads: the first (before the removals) gives the target and its parent-domain twin, the second
+// (after them) gives none, so the twin would go back. failing: the store read that throws.
+function storeReadsFailing(f, failing) {
+  let storeReads = 0;
+  f.impl["cookies.getAll"] = async (filter) => {
+    if (filter.partitionKey) return [];
+    if (filter.domain) return [appCookie()];
+    storeReads += 1;
+    if (storeReads === failing) throw new Error("read failed " + SECRET);
+    return storeReads === 1 ? [appCookie(), twinCookie()] : [];
+  };
+}
+
+test("a store read before the removals that fails fails the step cookies: no cookie is removed or set, and no tab opens", async () => {
+  const f = makeFakeChrome();
+  storeReadsFailing(f, 1);
+  await rejectsWith(importState(f.chrome, twinState([sentSid()]), opts()), "cookies");
+  assert.equal(f.callsTo("cookies.remove").length, 0);
+  assert.equal(f.callsTo("cookies.set").length, 0);
+  assert.equal(f.callsTo("tabs.create").length, 0);
+});
+
+test("a store read after the removals that fails does not fail the import: no cookie is set back, the sent cookies are set, and the answer has no count or errors entry of it", async () => {
+  const f = makeFakeChrome();
+  storeReadsFailing(f, 2);
+  f.pageResult = { local: 1, session: 0, idb_databases: 0, idb_records: 0, cache_entries: 0, errors: [] };
+  const result = await importState(f.chrome, twinState([sentSid()]), opts());
+  assert.deepEqual(f.callsTo("cookies.remove").map(([d]) => d), [{ url: "https://app.example.com/", name: "sid" }]);
+  assert.deepEqual(f.callsTo("cookies.set").map(([d]) => d), [
+    { url: "https://app.example.com/", name: "sid", value: SECRET + "-new", path: "/", secure: true, httpOnly: true, sameSite: "lax" },
+  ], "only the sent cookie: no set-back from the first read alone");
+  assert.deepEqual(result, {
+    cookies_removed: 1, cookies_out_of_scope: 0, cookies_set: 1, tabs_closed: 0, local: 1, session: 0,
+    idb_databases: 0, idb_records: 0, cache_entries: 0, errors: [],
+  });
+  assert.equal(f.callsTo("tabs.create").length, 1, "the later steps ran");
+});
+
+test("an import whose step deadline runs out during the store read before the removals starts no more Chrome call: no next read, no removal and no set", async () => {
+  const f = makeFakeChrome();
+  const timers = fakeTimers();
+  let release;
+  const gate = new Promise((r) => (release = r));
+  f.impl["cookies.getAll"] = async (filter) => {
+    if (filter.domain) return filter.partitionKey ? [] : [appCookie()];
+    await gate;
+    return [appCookie(), twinCookie()];
+  };
+  const p = importState(f.chrome, twinState([sentSid()]), opts(timers));
+  await settle();
+  const atDeadline = f.callsTo("cookies.getAll").map(([filter]) => filter);
+  timers.pending(20000)[0].fn();
+  await rejectsWith(p, "cookies");
+  release();
+  await settle();
+  assert.deepEqual(atDeadline, [{ domain: "app.example.com" }, { domain: "app.example.com", partitionKey: {} }, { storeId: "0" }],
+    "the first store read was running when the deadline came");
+  assert.equal(f.callsTo("cookies.getAll").length, 3, "no next read");
+  assert.equal(f.callsTo("cookies.remove").length, 0);
+  assert.equal(f.callsTo("cookies.set").length, 0);
+  assert.equal(f.callsTo("tabs.create").length, 0);
 });
 
 test("an import whose step deadline runs out during the set-back starts no more Chrome call: no next set-back and no sent cookie", async () => {

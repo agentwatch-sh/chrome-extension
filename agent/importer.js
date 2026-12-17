@@ -136,8 +136,13 @@ async function replaceCookies(chrome, state, signal) {
     }
   }
   if (doomed.length > 0) {
-    const after = await readStore(chrome, time);
-    for (const c of takenBeside(before, after, doomed)) {
+    let after = null;
+    try {
+      after = await readStore(chrome, time);
+    } catch {
+      // C6 step 1: no set-back then. One from the first read alone could overwrite a newer value that a page set.
+    }
+    for (const c of after === null ? [] : takenBeside(before, after, doomed)) {
       goOn();
       try {
         await chrome.cookies.set(setBackDetails(c));
