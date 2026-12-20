@@ -50,9 +50,8 @@ export function normalizeEntry(input) {
   return { ok: true, entry: host };
 }
 
-// An address entry of a list (C5; test/vectors/addresses.json holds the
-// order of the checks and their texts). The canonical form is the host that
-// the WHATWG URL parser gives, IPv6 without its brackets.
+// An address entry of a list (C5): test/vectors/addresses.json holds the
+// order of the checks and their texts.
 const IPV4 = /^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}$/;
 
 function ipv6(inner) {

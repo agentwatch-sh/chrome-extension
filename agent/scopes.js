@@ -55,9 +55,7 @@ export function isPublicHost(host, exclude = []) {
   return !under(h, PUBLIC_NOT) && !under(h, exclude);
 }
 
-// C4's addresses: a scope's value holds at most MAX_ADDRESSES, the cap of a
-// list's addresses (C5). The hello's feature ADDRESSES says that the receiver
-// applies them.
+// The cap of a list's addresses (C5), so of a scope's value in C4.
 export const MAX_ADDRESSES = 32;
 export const ADDRESSES = "addresses";
 const NO_ADDRESSES = Object.freeze([]);

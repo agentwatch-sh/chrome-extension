@@ -77,7 +77,7 @@ class Popup {
   byOpener = false; // the opener look-up adopted it (C10: a late navigation target changes nothing)
   ruleEnd = null; // when the rule update that put it under its list ended
   entries = null; // its list then (ANY: every host; null: no list, or the update failed)
-  addresses = []; // its scope's addresses then (C4; none for a marked popup)
+  addresses = []; // its scope's addresses then (C4)
   navStarted = false; // a main-frame navigation that is not about:blank started
   ended = false; // an end condition of the held tabs.onCreated came
   phase = "open";

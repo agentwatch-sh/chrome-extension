@@ -234,11 +234,16 @@ test("the retry: a popup's first request to its scope's address, blocked by the 
 
 // ---- C5: the address rules of DNR ----
 
-test("the address rules: priority 2, main frames and frames by requestDomains of the addresses (IPv6 in brackets), the scope's tabs", () => {
+test("the address rules: priority 2, main frames by requestDomains of the addresses (IPv6 in brackets), frames of the addresses only under a top-level page of the addresses, the scope's tabs", () => {
+  const domains = ["10.0.1.1", "[fe80::1]", "[::ffff:a00:101]"];
   assert.deepEqual(addressRules(100, ["10.0.1.1", "fe80::1", "::ffff:a00:101"], [7, 9]), [
-    { id: 100, priority: 2, action: { type: "allow" }, condition: { requestDomains: ["10.0.1.1", "[fe80::1]", "[::ffff:a00:101]"], resourceTypes: ["main_frame"], tabIds: [7, 9] } },
-    { id: 101, priority: 2, action: { type: "allow" }, condition: { requestDomains: ["10.0.1.1", "[fe80::1]", "[::ffff:a00:101]"], resourceTypes: ["sub_frame", "object"], tabIds: [7, 9] } },
+    { id: 100, priority: 2, action: { type: "allow" }, condition: { requestDomains: domains, resourceTypes: ["main_frame"], tabIds: [7, 9] } },
+    { id: 101, priority: 2, action: { type: "allow" }, condition: { requestDomains: domains, topDomains: domains, resourceTypes: ["sub_frame", "object"], tabIds: [7, 9] } },
   ]);
+  // Without topDomains a public page, data: or about:blank in the tab could frame the address (static rule 3 blocks it).
+  const [main, frames] = addressRules(100, ["::1"], [3]);
+  assert.deepEqual(frames.condition.topDomains, ["[::1]"], "the frame rule's top-level condition, in requestDomains' form");
+  assert.ok(!Object.hasOwn(main.condition, "topDomains"), "the main frame has no top-level condition");
   assert.deepEqual(scopeRules(104, { addresses: ["::1"] }, [3]), addressRules(104, ["::1"], [3]), "the model's address entries");
   assert.equal(addressDomain("127.0.0.1"), "127.0.0.1");
   assert.equal(addressDomain("::1"), "[::1]");
@@ -281,6 +286,31 @@ test("a scope of the blanket shape gets no address rules: its key counts", async
   const res = await s.set({ lists: {}, scopes: { "web-blanket": "*" }, default: null, addresses: { "web-blanket": ["10.0.1.1"] } });
   assert.equal(res.refused, 2);
   assert.ok(!noFloor(s.f.sessionRules_).some((r) => r.condition.requestDomains), "no rule by requestDomains");
+});
+
+test("a later set_scopes that drops a scope's addresses while its tabs stay open removes its address rules; its list's rules stay", async () => {
+  const s = await startReceiver({ tabs: [blank(5), blank(6)], copy: { "tab:5": "md-lead", "tab:6": "md-lead" } });
+  const set = { lists: { md: ["a.example"] }, scopes: { "md-lead": "md" }, default: null };
+  await s.set({ ...set, addresses: { "md-lead": ["10.0.1.1"] } });
+  assert.deepEqual(noFloor(s.f.sessionRules_), [...addressRules(100, ["10.0.1.1"], [5, 6]), ...scopeRules(102, ["a.example"], [5, 6])]);
+  const res = await s.set(set);
+  assert.deepEqual(res, { rules: 2, closed: 0, refused: 0 });
+  assert.deepEqual(noFloor(s.f.sessionRules_), scopeRules(100, ["a.example"], [5, 6]), "no rule by an address");
+  assert.deepEqual(s.f.tabs_.map((t) => t.id), [5, 6], "the tabs stay open");
+  await s.set({ ...set, addresses: { "md-lead": [] } });
+  assert.deepEqual(noFloor(s.f.sessionRules_), scopeRules(100, ["a.example"], [5, 6]), "an empty value gives no rule");
+});
+
+test("without the feature no address rule exists: the DNR model holds the list's rules only, for a list-shaped and a repo-shaped scope", async () => {
+  const s = await startReceiver({ tabs: [blank(5)], copy: { "tab:5": "md-lead" } });
+  s.r.features = withoutFeature();
+  const res = await s.set({ lists: { md: ["a.example"] }, scopes: { "md-lead": "md" }, default: null, addresses: { "md-lead": ["10.0.1.1", "::1"] } });
+  assert.deepEqual(res, { rules: 2, closed: 0, refused: 0 }, "the key counts nothing");
+  assert.deepEqual(noFloor(s.f.sessionRules_), scopeRules(100, ["a.example"], [5]));
+  const t = await startReceiver({ tabs: [blank(5)], copy: { "tab:5": "web-1" } });
+  t.r.features = withoutFeature();
+  await t.set({ lists: {}, scopes: { "web-1": "*" }, default: null, operator: "*", exclude: [], addresses: { "web-1": ["10.0.1.1"] } });
+  assert.deepEqual(noFloor(t.f.sessionRules_), [...publicAllowRules(100, [5], []), publicBlockRule([5], [])]);
 });
 
 // ---- the name-only paths ----

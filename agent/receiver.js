@@ -60,7 +60,7 @@ export class Receiver {
   notify = () => {};
   // Copy keys whose removal failed or came late: the next set_scopes removes them again.
   staleKeys = new Set();
-  // The hello's features (link.js); set_scopes applies its addresses only with "addresses".
+  // A field, not the constant: a test takes "addresses" out to act as a receiver without that feature.
   features = FEATURES;
   // Act tabs whose join of the act's rules runs: no scope rule names them yet (act.js).
   #joining = new Set();
@@ -111,9 +111,8 @@ export class Receiver {
 
   // The lists of the open tabs of the map, under the last set_scopes: list
   // name -> {entries, tabIds}. With an operator value that names a list, the
-  // marked tabs are in that list's tabIds too. A scope with addresses (C4)
-  // also has its own name, addressRulesName, with {entries: {addresses}}: two
-  // scopes of one list can hold different addresses.
+  // marked tabs are in that list's tabIds too. A scope's addresses (C4) get a
+  // name of their own: two scopes of one list can hold different addresses.
   #model() {
     const cur = this.map.current;
     const out = new Map();
@@ -177,7 +176,6 @@ export class Receiver {
     return name === PUBLIC ? publicRulesName(scope) : name;
   }
 
-  // Every rule update of a scope's tab names both of its names.
   ruleNames(scope) {
     return scope === undefined ? [null] : [this.listName(scope), addressRulesName(scope)];
   }
@@ -218,8 +216,8 @@ export class Receiver {
     return set.addressesOf(this.map.scopeOf(tabId));
   }
 
-  // The closing rule and the guard read it; every name-only path reads
-  // tabList alone, so an address never reaches one.
+  // Only the closing rule and the guard may read it: each name-only path
+  // reads tabList, which never holds an address.
   tabCovers(tabId, set, host) {
     return listCovers(this.tabList(tabId, set), host) || addressHostCovers(this.tabAddresses(tabId, set), host);
   }

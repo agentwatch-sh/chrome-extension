@@ -1188,16 +1188,22 @@ daemon never sends them.
   - The address rules (C4, the IP addresses of a list; the receiver 0.3.32): for each scope with addresses and an open
     tab, two allow rules of its own, with the ids of the scope rules (100 and up): one rule with priority 2,
     `{"type":"allow"}`, `requestDomains` = its addresses (an IPv6 address in brackets, `[::1]`), `resourceTypes:
-    ["main_frame"]`, `tabIds` = the tabs of the scope; and one rule the same with `resourceTypes: ["sub_frame",
-    "object"]`, so that a page of the address loads its own frames. The pair comes beside the scope's list rules (the
-    scope rules, or the public rules of a `"*"` scope): two scopes of one list can hold different addresses. Rule 91
-    blocks names only, never an address. Measured on Chromium 156 (headless, session rules over block rules of
-    priority 1): `requestDomains` `["127.0.0.1"]` matched `http://127.0.0.1:<port>/`, also with a user part and as
-    `0x7f.1`, and `["127.0.0.2"]` did not; `["[::1]"]` matched `http://[::1]:<port>/`, and `["::1"]` and
-    `["0:0:0:0:0:0:0:1"]` did not; `["[2001:db8::1]"]` matched `http://[2001:0DB8:0:0:0:0:0:1]:8080/`, and
-    `["[2001:db8::2]"]` did not; `["[::ffff:a00:101]"]` matched `http://[::ffff:10.0.1.1]/` and not `http://10.0.1.1/`,
-    and `["10.0.1.1"]` did not match the former; a frame of `127.0.0.1` or `[::1]` loaded under its own page with a
-    frame rule of `requestDomains` or `topDomains` in the same form (no `regexFilter` is needed).
+    ["main_frame"]`, `tabIds` = the tabs of the scope; and one rule with priority 2, `{"type":"allow"}`,
+    `requestDomains` and `topDomains` = its addresses in the same form, `resourceTypes: ["sub_frame", "object"]`, the
+    same `tabIds`. So a page of a listed address loads its own frames, and only a page of a listed address frames a
+    listed address: another page of the tab (a public site, `data:`, `about:blank`) cannot frame it, as static rule 3
+    keeps it out. The pair comes beside the scope's list rules (the scope rules, or the public rules of a `"*"` scope):
+    two scopes of one list can hold different addresses. Rule 91 blocks names only, never an address. Measured on
+    Chromium 156 (headless, session rules over block rules of priority 1): `requestDomains` `["127.0.0.1"]` matched
+    `http://127.0.0.1:<port>/`, also with a user part and as `0x7f.1`, and `["127.0.0.2"]` did not; `["[::1]"]`
+    matched `http://[::1]:<port>/`, and `["::1"]` and `["0:0:0:0:0:0:0:1"]` did not; `["[2001:db8::1]"]` matched
+    `http://[2001:0DB8:0:0:0:0:0:1]:8080/`, and `["[2001:db8::2]"]` did not; `["[::ffff:a00:101]"]` matched
+    `http://[::ffff:10.0.1.1]/` and not `http://10.0.1.1/`, and `["10.0.1.1"]` did not match the former; a frame of
+    `127.0.0.1` or `[::1]` loaded under its own page with a frame rule of `requestDomains` or `topDomains` in the same
+    form (no `regexFilter` is needed). The bracketed IPv6 form of `requestDomains` and `topDomains` was measured on
+    Chromium 156 only. The rule update of a `set_scopes` holds the rules of every scope in one call, and a failed update
+    removes every scope rule (a failed `updateSessionRules`, below). So a Chrome that refused that form would fail
+    closed for every scope, not only for the scope with the address.
   - The import's rules (C6): session rule id 6, priority 2, `{"type":"allow"}`,
     `requestDomains` = [the import's `domain`], `resourceTypes: ["main_frame"]`, `tabIds` = [the
     restore tab]; and session rule id 7, priority 2, `{"type":"allow"}`, `topDomains` = [the same
