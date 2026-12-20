@@ -229,13 +229,14 @@ frames, the channels, the parts and the messages stay, and the shim sends the sa
 stage 3, and on a box whose switch is off, the daemon is the party, as below.
 
 - receiver -> daemon:
-  `{"t":"hello","v":2,"version":"<manifest version>","channels":["main","bridge"],"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload","session_cookies","cookies_keep"]}`
+  `{"t":"hello","v":2,"version":"<manifest version>","channels":["main","bridge"],"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload","session_cookies","cookies_keep","addresses"]}`
   (`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the
   card payment's pay act requests, below, a local scope's `"*"` of the blanket profile, below, the repo shape of
   the repo profiles, below, the storage export, below, a remote scope's `"*"` in the repo shape, below, the
   triggered jobs' job window, below, the receiver's self-reload, below, the session cookies, below, and the kept
   cookies of a program's profile, below: the field `expires` of `session_cookies_set`, the field `ends` of
-  `session_cookies_read` and the request `cookies_remove`);
+  `session_cookies_read` and the request `cookies_remove`, and the IP addresses of a list, below: the key
+  `addresses` of `set_scopes`);
   `{"t":"res","id":"<id>","ok":true,"data":{...}}` or `{"t":"res","id":"<id>","ok":false,"error":"<text>"}`
   (a res on the bridge channel also has `"ch":"bridge"`, and its `data` can also be a list or `null`:
   C10);
@@ -1005,6 +1006,40 @@ each such set opens a window. Their only caller is agent-browser's service, from
   `cookies_remove` hold the two counts only.
 - The shared vector: `test/vectors/hello.json` (the features).
 
+**The IP addresses of a list (`addresses`; the receiver 0.3.32).** The operator decided (2026-12-20) that an agent
+may open a local IP address when the operator adds it to a list: any address that the operator lists, with no floor,
+so also loopback and the box's own ports. An operator's list can hold IP address entries next to its host names (C5,
+an address entry). From stage 3 agent-browser's service sends each scope's addresses in `set_scopes`; agentwatch's
+daemon never sends them.
+
+- The feature. A receiver with this part has the feature `"addresses"` in its hello's `features`. The hello line above
+  and `test/vectors/hello.json` hold it. From stage 3 agent-browser's service sends the key `addresses` only to such a
+  receiver.
+- The key. `set_scopes` has one more optional top-level key, `"addresses"`: an object, scope -> an array of
+  addresses, for example `"addresses":{"md-lead":["10.0.1.1","::1"]}`. Each address is in the canonical form of C5.
+  With no key, no scope has addresses.
+- The parse rules. An `addresses` that is not an object counts 1 in `refused`, and no address applies. A key applies
+  only when it is a local scope (no `/`) that this object's `scopes` names and that has a list in this object (a list
+  name that is in `lists`, or a `"*"` that applies); else it counts 1 in `refused`, and 1 more for each entry when its
+  value is an array. So a remote scope never gets addresses (a serving box never opens an address of another box's
+  network), a scope that `scopes` does not name gets none (also when `default` gives it a list), and a scope with
+  `null` or with a list that is not in `lists` gets none. A value applies only when it is an array of at most 32
+  entries, each once; else it counts 1 in `refused`, and 1 more for each entry when it is an array, and no address
+  applies for that scope. Of a value that applies, an entry that is not a canonical address (a string that
+  `normalizeAddress` gives back unchanged, C5) is left out and counts 1; the other entries apply. A blanket-shaped
+  object (the blanket profile, above) never applies `addresses`: each of its keys counts as above, and the blanket
+  stays public-only. A repo-shaped object (the repo profiles, above) applies the key of a local scope. The operator's
+  own tabs (the marked tabs, `operator`) never get addresses.
+- What applies. A tab of a scope may open a URL whose host is one of its scope's addresses, in addition to what its
+  list covers: the address rules, the closing rule and the guard (C5), and the retry of a popup (C10). A tab of no
+  scope and a tab of the orphan set get none. An act tab and a job tab are tabs of their scope here. Every name-only
+  path stays names only (C5, an address entry).
+- The rollout. A receiver without the feature gets no key: from stage 3 agent-browser's service sends `addresses`
+  only to a receiver whose hello lists the feature. An older receiver ignores an unknown key, so an address stays
+  blocked there (it fails closed). From stage 3 an older agent-browser service sends no key, so no address opens.
+- The shared vectors: `test/vectors/addresses.json` (C5's address rule), `test/vectors/scopes.json` (the cases marked
+  `"feature":"addresses"`) and `test/vectors/hello.json` (the features).
+
 ### C5. The allowlist and the block
 
 - File `CONFIG_DIR/browser/allowlist.json` = `{"allow": ["example.com", ...]}` (agent-browser's
@@ -1021,6 +1056,25 @@ each such set opens a window. Their only caller is agent-browser's service, from
   U+FF0E, U+FF61, or `ß` (U+00DF) or `ς` (U+03C2) ("use the punycode form": JavaScript's URL and
   Python's IDNA map these differently). After IDNA the entry matches `^[a-z0-9.-]+$`. A refusal
   reason never echoes the input; an empty label says "a label is empty".
+- An address entry (C4, the IP addresses of a list; the receiver 0.3.32). An operator's list can also hold IP
+  addresses (agent-browser's list file: the key `addresses`, beside `allow`). The rule is `normalizeAddress` in
+  `shared/domains.js`; `test/vectors/addresses.json` holds the order of its checks and its texts. The canonical form of
+  an address is the host that the WHATWG URL parser gives for it: IPv4 in dotted decimal; IPv6 without brackets, in
+  lower case, with the longest run of two or more zero groups compressed to `::`, and an IPv4-mapped tail in hex
+  (`::ffff:a00:101`). An entry holds no range, port, zone, user name or wildcard. An address entry covers exactly that
+  address, on every port, for an `http:` or `https:` URL whose host, as the URL parser gives it (brackets removed for
+  IPv6), equals the entry (`addressCovers`): so a URL that spells `10.0.1.1` another way is that address, and an
+  IPv4-mapped IPv6 host never matches an IPv4 entry. It never covers another address, a range or a name. A list holds
+  at most 32 addresses (`MAX_ADDRESSES`, the cap of C4's value). `normalizeListEntry` is the rule of an operator's list
+  change: an entry goes to the address rule when it starts with `[`, holds `:` and no `://`, or its last label is a
+  number; else to the host name rule above.
+- The name-only paths keep their host rules, and an address entry changes none of them: the entries of `lists` and
+  the names of `exclude` (C4) still refuse an IP address (the host name rule above gives "an IP address is not
+  allowed"), and so do the operator's send and the import (C2, C6), `export_storage` and `cookies_remove` (C4),
+  `pay_cookies_copy`, `pay_merchant_block` and `job_cookies` (C4: no IP literal), `bridge.mergeGuard` and the content
+  setting check (C10, `contentDetails`). `blocked` (below) and the act's checks of a sign-in (`act_rules`,
+  `act_cookies`, C4) stay as they are. The union of the lists (a tab of no scope, the worker removal of the recorded
+  origins) holds no address.
 - Each tab has at most one scope (C10, each tab's scope), and each scope at most one list
   (`set_scopes`, C4: its `scopes` entry when it has one, else `default`). A **tab's list** is its
   scope's list. A marked tab (C10, the operator mark of choice 3) has no scope; its
@@ -1131,6 +1185,19 @@ each such set opens a window. Their only caller is agent-browser's service, from
     counts no host as covered by `"*"` (the lists' union holds none), so a service worker of a public site that a tab of
     `"*"` showed goes at a removal: a stated limit. The live check of board ab-4wh.5 measures the rules on Chrome
     (`isRegexSupported`, `testMatchOutcome`); the unit tests check them against `isPublicHost`.
+  - The address rules (C4, the IP addresses of a list; the receiver 0.3.32): for each scope with addresses and an open
+    tab, two allow rules of its own, with the ids of the scope rules (100 and up): one rule with priority 2,
+    `{"type":"allow"}`, `requestDomains` = its addresses (an IPv6 address in brackets, `[::1]`), `resourceTypes:
+    ["main_frame"]`, `tabIds` = the tabs of the scope; and one rule the same with `resourceTypes: ["sub_frame",
+    "object"]`, so that a page of the address loads its own frames. The pair comes beside the scope's list rules (the
+    scope rules, or the public rules of a `"*"` scope): two scopes of one list can hold different addresses. Rule 91
+    blocks names only, never an address. Measured on Chromium 156 (headless, session rules over block rules of
+    priority 1): `requestDomains` `["127.0.0.1"]` matched `http://127.0.0.1:<port>/`, also with a user part and as
+    `0x7f.1`, and `["127.0.0.2"]` did not; `["[::1]"]` matched `http://[::1]:<port>/`, and `["::1"]` and
+    `["0:0:0:0:0:0:0:1"]` did not; `["[2001:db8::1]"]` matched `http://[2001:0DB8:0:0:0:0:0:1]:8080/`, and
+    `["[2001:db8::2]"]` did not; `["[::ffff:a00:101]"]` matched `http://[::ffff:10.0.1.1]/` and not `http://10.0.1.1/`,
+    and `["10.0.1.1"]` did not match the former; a frame of `127.0.0.1` or `[::1]` loaded under its own page with a
+    frame rule of `requestDomains` or `topDomains` in the same form (no `regexFilter` is needed).
   - The import's rules (C6): session rule id 6, priority 2, `{"type":"allow"}`,
     `requestDomains` = [the import's `domain`], `resourceTypes: ["main_frame"]`, `tabIds` = [the
     restore tab]; and session rule id 7, priority 2, `{"type":"allow"}`, `topDomains` = [the same
@@ -1424,7 +1491,9 @@ each such set opens a window. Their only caller is agent-browser's service, from
   covers their host any more and no marked tab shows their site (before receiver 0.3.5 they stayed,
   and a tab of another scope that followed a link to such a site got the worker's page until layer
   3 of the guard sent it away). The `operator` value counts as one more scope's list: a change
-  from `"*"` to a list, or a list that loses an entry, removes the workers too. The entries count, not the list names; "the last" is the
+  from `"*"` to a list, or a list that loses an entry, removes the workers too. A scope's addresses (C4, the IP
+  addresses of a list) count as entries of its list: a scope that has a list in both and loses an address removes the
+  workers too. The entries count, not the list names; "the last" is the
   last `set_scopes` that applied in full. A failed removal, or one that has not ended within
   `REMOVAL_WAIT_MS` (C10), fails the call (`ok: false`) after the tabs closed, and the receiver logs
   it; the next call removes again. A call that answers `ok: false` for another reason (a failed rule
@@ -1684,6 +1753,7 @@ each such set opens a window. Their only caller is agent-browser's service, from
   has no list, so its `http:`/`https:` page closes. It never closes the restore tab of a running
   import, and never an incognito tab that is no act tab (C10, the act window); an act tab is a tab of
   its scope here. So it never closes a job tab either (C10, the job window).
+  A tab of a scope also stays on a host that is one of its scope's addresses (C4, the IP addresses of a list).
   The lists are those of the last applied `set_scopes` (the sweep, below): at a `set_scopes`
   that is not applied, the closing rule judges each tab by the last applied one, and with no applied
   one since the worker's start it closes no tab (review-20 Q2). A window closes with its last tab, except the browser's last window: there the receiver
@@ -1780,7 +1850,8 @@ each such set opens a window. Their only caller is agent-browser's service, from
     scope has no list (C4), so the guard fails closed with the scope rules, and a tab of no scope
     keeps the union of the lists that apply. Before the first `set_scopes` after the worker's start
     no tab has a list, except the restore tab. Its check waits for the restore of the map (C10, each
-    tab's scope). A tab's covered set is C5's tab's list (above: the receiver's `tabList`), and for
+    tab's scope). A tab's covered set is C5's tab's list (above: the receiver's `tabList`), with its
+    scope's addresses for a tab of a scope (C4, the IP addresses of a list; the receiver's `tabCovers`), and for
     the restore tab of a running import its `domain` only (rules 6 and 7), from its mark to the
     import's end; then it is a tab of no scope.
   - The host of a `blob:` URL is its inner origin's host. A `blob:` URL of an opaque origin
@@ -2925,7 +2996,8 @@ blocked by its own list (C5; the per-scope design, sections 4 and 5).
     a popup of a marked tab is marked too. A marked tab has no scope; C4's
     `operator` field gives what it may open (C5: rule 8 with `"*"`, and C5's guard and closing rule
     skip the tab; a list name: that list). For the retry, a marked tab's list is its `operator` value
-    (with `"*"` every host is covered). The mark stays at a link change (it is not a connection's)
+    (with `"*"` every host is covered), and it has no addresses (C4, the IP addresses of a list); for a popup of a
+    scope, an address of its scope counts as covered. The mark stays at a link change (it is not a connection's)
     and at `tabs.onReplaced`; it goes at the worker's start (those tabs then fail closed). The
     bridge never attaches, selects or closes a marked tab (`not an agent tab`, the tab checks
     above). Without that build, the operator's tabs fail closed. The receiver builds it from

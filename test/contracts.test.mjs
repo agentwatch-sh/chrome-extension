@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { CHANNELS, MAX_TO_DAEMON, PART_BYTES, ChannelJoiner, splitParts } from "../agent/wire.js";
 import { NEW_TAB_WAIT_MS, OPENER_WAIT_MS, RETRY_AFTER_MS, RETRY_START_MS, RULE_QUIET_MS } from "../agent/popups.js";
-import { normalizeEntry } from "../shared/domains.js";
+import { normalizeAddress, normalizeEntry } from "../shared/domains.js";
 
 const read = (p) => readFileSync(new URL("../" + p, import.meta.url), "utf8");
 const protocol = read("docs/protocol.md");
@@ -87,7 +87,12 @@ const blanketShape = (msg) => isObj(msg.lists) && Object.keys(msg.lists).length 
 // the feature travel_scopes (travel false: a receiver or a relay without it) a remote one (a travel's link).
 const repoShape = (msg, travel = true) => isObj(msg.lists) && Object.keys(msg.lists).length === 0 && msg.default === null && msg.operator === "*"
   && isObj(msg.scopes) && Object.keys(msg.scopes).length > 0 && Object.entries(msg.scopes).every(([s, v]) => (travel ? anyScope(s) : NAME.test(s)) && v === "*") && Array.isArray(msg.exclude) && goodExclude(msg.exclude);
-function applySetScopes(msg, { travel = true } = {}) {
+// C4, the IP addresses of a list: a key of addresses applies only for a local scope that scopes names with a list in this
+// object (a list name of lists, or a "*" that applies), never in a blanket-shaped object; its value only as an array of at
+// most 32 entries, each once, and of it only the canonical addresses. A receiver or a relay without the feature
+// (addresses false) ignores the key.
+const canonicalAddress = (e) => normalizeAddress(e).entry === e;
+function applySetScopes(msg, { travel = true, addresses: withAddresses = true } = {}) {
   let refused = 0;
   const lists = {};
   if (isObj(msg.lists)) {
@@ -130,7 +135,23 @@ function applySetScopes(msg, { travel = true } = {}) {
     if (name === "*") return "*";
     return name !== null && Object.hasOwn(lists, name) ? name : null;
   };
-  return { lists, scopes, default: def, operator, refused, listOf };
+  const addresses = {};
+  if (withAddresses && Object.hasOwn(msg, "addresses")) {
+    if (!isObj(msg.addresses)) refused += 1;
+    else {
+      for (const [scope, v] of Object.entries(msg.addresses)) {
+        const keyOk = NAME.test(scope) && Object.hasOwn(scopes, scope) && listOf(scope) !== null && !blanketShape(msg);
+        const valueOk = Array.isArray(v) && v.length <= 32 && new Set(v).size === v.length;
+        if (!keyOk || !valueOk) {
+          refused += 1 + (Array.isArray(v) ? v.length : 0);
+          continue;
+        }
+        addresses[scope] = v.filter(canonicalAddress);
+        refused += v.length - addresses[scope].length;
+      }
+    }
+  }
+  return { lists, scopes, default: def, operator, refused, listOf, addresses };
 }
 // The relay's allowlist line (C11): C4's rules, the roots with --peer-check, and a line with a
 // roots field that a relay without --peer-check applies as no line at all.
@@ -152,6 +173,11 @@ function applyLine(line, peerCheck) {
   return { ...a, roots };
 }
 const applied = (a) => ({ lists: a.lists, scopes: a.scopes, default: a.default, operator: a.operator });
+// A vector's applies without its addresses (a case with no addresses applies none).
+const appliesOf = (v) => {
+  const { addresses, ...rest } = v.applies;
+  return [rest, addresses ?? {}];
+};
 
 test("C4 states the set_scopes request and answer, and the receiver's hello with features", () => {
   assert.ok(C4.includes('`{"t":"req","id":"<id>","op":"set_scopes","lists":{"<list>":["a.example"]},"scopes":{"<scope>":"<list>"},"default":"<list>"}`'));
@@ -160,7 +186,7 @@ test("C4 states the set_scopes request and answer, and the receiver's hello with
   assert.ok(C4.includes("`" + JSON.stringify({ ...helloV.hello, version: "<manifest version>" }) + "`"), "C4 shows the hello");
   // The feature act: the act of the stored sign-ins (board ab-v16.97.3); the feature fetch: PageFetch's fetch window (board ab-v16.102);
   // the feature blanket: a local scope's "*" (board ab-4wh.2).
-  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload", "session_cookies", "cookies_keep"]);
+  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload", "session_cookies", "cookies_keep", "addresses"]);
   assert.deepEqual(helloV.hello.channels, CHANNELS);
   assert.ok(C4.includes("`test/vectors/hello.json`") && C4.includes("`test/vectors/scopes.json`"), "C4 names the vectors");
 });
@@ -373,21 +399,45 @@ test("each set_scopes vector applies by C4's rules, with its count in refused", 
   const vectors = [...scopesV.cases, ...scopesV.raw.map((r) => ({ ...r, in: JSON.parse(r.json) }))];
   for (const v of vectors) {
     const a = applySetScopes(v.in);
-    assert.deepEqual(applied(a), v.applies, v.note);
+    const [rest, addresses] = appliesOf(v);
+    assert.deepEqual(applied(a), rest, v.note);
+    assert.deepEqual(a.addresses, addresses, `${v.note}: addresses`);
     assert.equal(a.refused, v.refused, `${v.note}: refused`);
     for (const [scope, list] of Object.entries(v.listOf ?? {})) assert.equal(a.listOf(scope), list, `${v.note}: the list of ${scope}`);
     // The feature travel_scopes: a case marked with it applies otherwise without it (each "*" fails closed); every other
     // case applies the same with or without it, so a relay or a receiver without the feature can run it as it is.
-    assert.ok(!Object.hasOwn(v, "feature") || v.feature === "travel_scopes", `${v.note}: the only feature mark is travel_scopes`);
+    // The feature addresses: a case marked with it holds the key, which a side without the feature ignores (no
+    // addresses, no count); every other case holds no key.
+    assert.ok(!Object.hasOwn(v, "feature") || ["travel_scopes", "addresses"].includes(v.feature), `${v.note}: the feature marks are travel_scopes and addresses`);
+    assert.equal(v.feature === "addresses", Object.hasOwn(v.in, "addresses"), `${v.note}: a case with addresses is marked so`);
     const without = applySetScopes(v.in, { travel: false });
     if (v.feature === "travel_scopes") {
-      assert.notDeepEqual(applied(without), v.applies, `${v.note}: it needs the feature`);
+      assert.notDeepEqual(applied(without), rest, `${v.note}: it needs the feature`);
       for (const [scope, val] of Object.entries(v.in.scopes)) if (val === "*") assert.equal(without.listOf(scope), null, `${v.note}: without the feature ${scope} fails closed`);
     } else {
-      assert.deepEqual([applied(without), without.refused], [v.applies, v.refused], `${v.note}: the same without the feature`);
+      assert.deepEqual([applied(without), without.refused], [rest, v.refused], `${v.note}: the same without the feature`);
     }
+    const noAddresses = applySetScopes(v.in, { addresses: false });
+    assert.deepEqual([applied(noAddresses), noAddresses.addresses], [rest, {}], `${v.note}: without the feature addresses`);
+    if (v.feature !== "addresses") assert.equal(noAddresses.refused, v.refused, `${v.note}: the same count without the feature addresses`);
+    else assert.ok(noAddresses.refused <= v.refused, `${v.note}: without the feature addresses the key counts nothing`);
   }
   assert.equal(vectors.filter((v) => v.feature === "travel_scopes").length, 2, "two cases need travel_scopes");
+  // Each rule of C4's addresses has a vector.
+  const withA = vectors.filter((v) => v.feature === "addresses");
+  const hasA = (f) => withA.some(f);
+  const keys = (v) => (isObj(v.in.addresses) ? Object.entries(v.in.addresses) : []);
+  const got = (v) => v.applies.addresses ?? {};
+  assert.ok(hasA((v) => keys(v).some(([s]) => Object.hasOwn(got(v), s) && Object.values(v.applies.scopes).length > 0)), "a key that applies");
+  assert.ok(hasA((v) => keys(v).some(([s]) => REMOTE.test(s) && !Object.hasOwn(got(v), s))), "a remote scope's key counts");
+  assert.ok(hasA((v) => keys(v).some(([s]) => !Object.hasOwn(v.in.scopes ?? {}, s) && v.listOf?.[s] && !Object.hasOwn(got(v), s))), "a scope that scopes does not name, with the default list, gets none");
+  assert.ok(hasA((v) => blanketShape(v.in) && keys(v).length > 0 && Object.keys(got(v)).length === 0), "a blanket-shaped object applies none");
+  assert.ok(hasA((v) => v.in.operator === "*" && Object.values(v.applies.scopes).every((l) => l === "*") && Object.keys(got(v)).length > 0), "a repo-shaped object applies a local scope's");
+  assert.ok(hasA((v) => keys(v).some(([s, a]) => Array.isArray(a) && a.length === 33 && !Object.hasOwn(got(v), s))), "33 entries: none");
+  assert.ok(hasA((v) => keys(v).some(([s, a]) => Array.isArray(a) && a.length === 32 && got(v)[s]?.length === 32)), "32 entries apply");
+  assert.ok(hasA((v) => keys(v).some(([s, a]) => Array.isArray(a) && new Set(a).size < a.length && !Object.hasOwn(got(v), s))), "an entry twice: none");
+  assert.ok(hasA((v) => keys(v).some(([s, a]) => Array.isArray(a) && a.some((e) => !canonicalAddress(e)) && got(v)[s]?.length > 0)), "an entry left out, the others apply");
+  assert.ok(hasA((v) => Object.hasOwn(v.in, "addresses") && !isObj(v.in.addresses)), "an addresses that is not an object");
   // Each rule of C4 has a vector.
   const has = (f) => scopesV.cases.some(f);
   const lists = (v) => (isObj(v.in.lists) ? v.in.lists : {});
@@ -2012,7 +2062,7 @@ test("C4 states the act's three requests with their shapes, their checks in orde
     "The shared vector: `test/vectors/act.json`",
   ]) assert.ok(says(act, s), `C4 says: ${s}`);
   assert.ok(says(C4, "The act's caller waits 10 s for `act_rules`, `act_cookies` and `act_end`, and 10 s for `pay_cookies_copy` and `pay_merchant_block`."));
-  assert.ok(says(C4, "(`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the card payment's pay act requests, below, a local scope's `\"*\"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope's `\"*\"` in the repo shape, below, the triggered jobs' job window, below, the receiver's self-reload, below, the session cookies, below, and the kept cookies of a program's profile, below: the field `expires` of `session_cookies_set`, the field `ends` of `session_cookies_read` and the request `cookies_remove`)"));
+  assert.ok(says(C4, "(`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the card payment's pay act requests, below, a local scope's `\"*\"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope's `\"*\"` in the repo shape, below, the triggered jobs' job window, below, the receiver's self-reload, below, the session cookies, below, and the kept cookies of a program's profile, below: the field `expires` of `session_cookies_set`, the field `ends` of `session_cookies_read` and the request `cookies_remove`, and the IP addresses of a list, below: the key `addresses` of `set_scopes`)"));
   for (const e of actV.errors.main) assert.ok(act.includes("`" + e + "`"), `C4 names the error ${e}`);
   assert.deepEqual(actV.features, helloV.hello.features);
 });
@@ -2561,7 +2611,7 @@ test("the secure card checkout's pay act: C4's two requests, the feature pay, an
     "the act's caller ends the act at that error.",
     "reads no store of the default context for the act (the one exception is `pay_cookies_copy`, below, which answers no value)",
   ]) assert.ok(says(C4, t), t);
-  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload","session_cookies","cookies_keep"]'));
+  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload","session_cookies","cookies_keep","addresses"]'));
   assert.ok(says(C5, "Rule 90, the card payment's merchant rule (the secure card checkout; C4, `pay_merchant_block`): session rule id 90, priority 4"));
   assert.ok(says(C5, "rule 90 also blocks the merchant's requests of a worker of the act's own context: a stated limit."));
 });
@@ -2600,8 +2650,8 @@ test("the blanket profile (board ab-4wh): C4's part states the feature blanket, 
     'The shared vectors: `test/vectors/scopes.json` holds objects with `"*"` (also a remote scope\'s) and a sweep with `"*"`, and `test/vectors/hello.json` the feature.',
   ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
   // The receiver 0.3.16 (board ab-4wh.2): the hello line and its vector hold the feature; the old texts of T1 are gone.
-  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload","session_cookies","cookies_keep"]') && says(C4, 'a local scope\'s `"*"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope\'s `"*"` in the repo shape, below, the triggered jobs\' job window, below, the receiver\'s self-reload, below, the session cookies, below, and the kept cookies of a program\'s profile, below: the field `expires` of `session_cookies_set`, the field `ends` of `session_cookies_read` and the request `cookies_remove`);'));
-  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload", "session_cookies", "cookies_keep"]);
+  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload","session_cookies","cookies_keep","addresses"]') && says(C4, 'a local scope\'s `"*"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope\'s `"*"` in the repo shape, below, the triggered jobs\' job window, below, the receiver\'s self-reload, below, the session cookies, below, and the kept cookies of a program\'s profile, below: the field `expires` of `session_cookies_set`, the field `ends` of `session_cookies_read` and the request `cookies_remove`, and the IP addresses of a list, below: the key `addresses` of `set_scopes`);'));
+  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload", "session_cookies", "cookies_keep", "addresses"]);
   for (const old of ["get it with the receiver 0.3.16 (board ab-4wh.2)", "and C5 gets its rule with that build", "as a list's frame rule loads them", "board ab-4wh.2 adds the objects with"]) assert.ok(!says(C4, old), `the old text is gone: ${old}`);
   // C5 states the public rules with the code's values.
   for (const t of [
@@ -2797,7 +2847,7 @@ test("the session cookies: C4's part states session_cookies_read and session_coo
   assert.ok(says(C4, "From stage 3, agent-browser's service waits at most 8 s for each `session_cookies_read` and at most 20 s for each `session_cookies_set` and each `cookies_remove` (agent-browser C12, the session cookies across a stop; the session cookies, below)."));
   assert.ok(!says(C4, "waits 10 s for each `session_cookies_read`") && !says(C4, "waits 10 s for each of the two requests"), "the old waits are gone");
   assert.ok(FEATURES.includes("session_cookies") && helloV.hello.features.includes("session_cookies"));
-  assert.equal(helloV.hello.features.at(-2), "session_cookies");
+  assert.equal(helloV.hello.features.at(-3), "session_cookies");
   assert.ok(typeof helloV.sessionCookiesNote === "string" && helloV.sessionCookiesNote.includes("session_cookies"));
   const link = read("agent/link.js");
   assert.match(link, /const DEFAULT_TIMEOUT_MS = 9000;/, "the link's 9 s that the text names");
@@ -2848,6 +2898,6 @@ test("the kept cookies of a program's profile: C4 states the feature cookies_kee
   assert.deepEqual([COOKIES_REMOVE_MS + COOKIES_RESTORE_MS, SESSION_COOKIES_MS], [8000, 8000]);
   assert.equal(MAX_EXPIRES_AHEAD_S, 400 * 24 * 60 * 60);
   assert.ok(FEATURES.includes("cookies_keep") && helloV.hello.features.includes("cookies_keep"));
-  assert.equal(helloV.hello.features.at(-1), "cookies_keep");
+  assert.equal(helloV.hello.features.at(-2), "cookies_keep");
   assert.ok(typeof helloV.cookiesKeepNote === "string" && helloV.cookiesKeepNote.includes("cookies_keep"));
 });
