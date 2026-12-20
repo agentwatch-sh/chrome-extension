@@ -25,13 +25,15 @@
 // fetch's and the job's work run in one chain (serial).
 import { Act, NOT_AGENT_WINDOW } from "./act.js";
 import { attachments, call } from "./attach.js";
-import { publicRulesName, SessionRules } from "./dnr.js";
+import { addressRulesName, publicRulesName, SessionRules } from "./dnr.js";
 import { FetchWindow } from "./fetch-window.js";
 import { Guard } from "./guard.js";
 import { JobWindow } from "./job-window.js";
 import { Popups } from "./popups.js";
 import { Removals } from "./removals.js";
-import { ANY, PUBLIC } from "./scopes.js";
+import { addressHostCovers } from "./lib/domains.js";
+import { FEATURES } from "./link.js";
+import { ANY, listCovers, PUBLIC } from "./scopes.js";
 import { TabMap } from "./tabmap.js";
 import { Workers } from "./workers.js";
 
@@ -58,6 +60,8 @@ export class Receiver {
   notify = () => {};
   // Copy keys whose removal failed or came late: the next set_scopes removes them again.
   staleKeys = new Set();
+  // A field, not the constant: a test takes "addresses" out to act as a receiver without that feature.
+  features = FEATURES;
   // Act tabs whose join of the act's rules runs: no scope rule names them yet (act.js).
   #joining = new Set();
   // The one chain of the act's, the fetch's and the job's work (act.js, fetch-window.js, job-window.js).
@@ -107,7 +111,8 @@ export class Receiver {
 
   // The lists of the open tabs of the map, under the last set_scopes: list
   // name -> {entries, tabIds}. With an operator value that names a list, the
-  // marked tabs are in that list's tabIds too.
+  // marked tabs are in that list's tabIds too. A scope's addresses (C4) get a
+  // name of their own: two scopes of one list can hold different addresses.
   #model() {
     const cur = this.map.current;
     const out = new Map();
@@ -118,7 +123,10 @@ export class Receiver {
     for (const [tabId, scope] of this.map.entries()) {
       if (this.#joining.has(tabId)) continue; // its scope rule waits for the act's rules
       const name = this.listName(scope);
-      if (name !== null) add(name, cur.entriesOf(scope), tabId);
+      if (name === null) continue;
+      add(name, cur.entriesOf(scope), tabId);
+      const addresses = cur.addressesOf(scope);
+      if (addresses.length > 0) add(addressRulesName(scope), { addresses }, tabId);
     }
     if (cur.operator !== null && cur.operator !== ANY) for (const tabId of this.map.marked()) add(cur.operator, cur.lists[cur.operator], tabId);
     return out;
@@ -168,6 +176,10 @@ export class Receiver {
     return name === PUBLIC ? publicRulesName(scope) : name;
   }
 
+  ruleNames(scope) {
+    return scope === undefined ? [null] : [this.listName(scope), addressRulesName(scope)];
+  }
+
   // The rules of the marked tabs under the last set_scopes, for
   // rules.replaceLists: ANY (rule 8), the operator's list, or null (none).
   markList() {
@@ -196,6 +208,18 @@ export class Receiver {
     if (scope !== undefined) return set.entriesOf(scope);
     if (this.map.isMarked(tabId)) return set.markEntries();
     return set.union();
+  }
+
+  // A marked tab has no scope, so it never gets addresses (C4).
+  tabAddresses(tabId, set) {
+    if (this.map.isOrphan(tabId)) return [];
+    return set.addressesOf(this.map.scopeOf(tabId));
+  }
+
+  // Only the closing rule and the guard may read it: each name-only path
+  // reads tabList, which never holds an address.
+  tabCovers(tabId, set, host) {
+    return listCovers(this.tabList(tabId, set), host) || addressHostCovers(this.tabAddresses(tabId, set), host);
   }
 
   // A key of the copy goes: true when it went. A failure leaves it for the
@@ -247,7 +271,7 @@ export class Receiver {
       const joined = this.rules.addActTab(tabId);
       got.ruled = joined.then(() => {
         this.#joining.delete(tabId);
-        return this.rules.replaceLists([this.listName(got.scope)]);
+        return this.rules.replaceLists(this.ruleNames(got.scope));
       }, (e) => {
         this.#joining.delete(tabId);
         if (this.map.has(tabId)) this.map.leave(tabId);
@@ -273,7 +297,7 @@ export class Receiver {
       // worker that starts again closes it.
       this.emit("bridge.tabScope", { tabId, scope: got.scope });
       this.job.keepTab(tabId);
-      got.ruled = this.rules.replaceLists([this.listName(got.scope)]);
+      got.ruled = this.rules.replaceLists(this.ruleNames(got.scope));
       got.ruled.catch(() => {});
     } else if (got && got.mark) {
       got.ruled = this.rules.replaceLists([this.markList()]);
@@ -282,7 +306,7 @@ export class Receiver {
     } else if (got) {
       this.emit("bridge.tabScope", { tabId, scope: got.scope });
       void this.map.writeKey(tabId, got.scope).catch(() => {});
-      got.ruled = this.rules.replaceLists([this.listName(got.scope)]);
+      got.ruled = this.rules.replaceLists(this.ruleNames(got.scope));
       got.ruled.catch(() => {});
     }
     return got;
@@ -373,7 +397,7 @@ export class Receiver {
       throw new Error(NO_LIST);
     }
     this.map.set(tabId, scope);
-    const ruled = this.rules.replaceLists([this.listName(scope)]);
+    const ruled = this.rules.replaceLists(this.ruleNames(scope));
     const copied = this.map.writeKey(tabId, scope);
     const [r, k] = await Promise.allSettled([ruled, copied]);
     if (r.status === "fulfilled" && k.status === "fulfilled") return;
@@ -382,7 +406,7 @@ export class Receiver {
     if (this.map.has(tabId)) {
       this.map.leave(tabId);
       void this.dropKey(tabId);
-      if (r.status === "fulfilled") void this.rules.replaceLists([this.listName(scope)]).catch(() => {});
+      if (r.status === "fulfilled") void this.rules.replaceLists(this.ruleNames(scope)).catch(() => {});
     }
     if (!this.map.isGone(tabId)) this.orphanClose(tabId);
     throw r.status === "rejected" ? r.reason : k.reason;
@@ -418,7 +442,7 @@ export class Receiver {
       this.emit("tabs.onRemoved", { tabId, removeInfo });
       this.removals.tabRemoved(tabId);
       if (scope !== undefined) {
-        void this.rules.replaceLists([this.listName(scope)]).catch(() => {});
+        void this.rules.replaceLists(this.ruleNames(scope)).catch(() => {});
         void this.dropKey(tabId);
       } else {
         void this.rules.drop91(tabId).catch(() => {});
@@ -446,7 +470,7 @@ export class Receiver {
       this.removals.tabRemoved(removedTabId);
       if (before !== undefined) {
         void this.dropKey(removedTabId);
-        void this.rules.replaceLists([this.listName(before)]).catch(() => {});
+        void this.rules.replaceLists(this.ruleNames(before)).catch(() => {});
       } else {
         void this.rules.drop91(removedTabId).catch(() => {});
       }

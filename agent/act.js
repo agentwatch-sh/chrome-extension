@@ -173,7 +173,7 @@ export function toPayloadCookie(c) {
 }
 
 export class Act {
-  #r; // the Receiver: chrome, map, rules, removals, listName, serial
+  #r; // the Receiver: chrome, map, rules, removals, ruleNames, serial
   #windows = new Set(); // the act windows
   #tabs = new Set(); // the act popups and replaced act tabs with a key acttab:<id> (and those of the copy at the start)
   // From a start with an act's rules (or an act in the copy) to the end that
@@ -274,7 +274,7 @@ export class Act {
       }
       r.map.set(tab.id, scope);
       r.map.addAct(tab.id);
-      const ruled = r.rules.replaceLists([r.listName(scope)]);
+      const ruled = r.rules.replaceLists(r.ruleNames(scope));
       const [a, b] = await Promise.allSettled([ruled, keyed]);
       if (a.status === "rejected" || b.status === "rejected") {
         // A failed rule update fails closed, and so does a failed key: the act ends.

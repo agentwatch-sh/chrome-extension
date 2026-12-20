@@ -51,6 +51,10 @@
 //   block rule 91 (priority 3) over the tabs of every such scope (and the
 //   other tabs that C5 names), for the excluded names with an optional
 //   trailing dot.
+// - the address rules of a scope with addresses (C4 and C5, addresses): two
+//   allow rules with the scope rules' ids, the scope's tabs: its main frames
+//   by requestDomains = its addresses, and its frames and <object>/<embed>
+//   documents of its addresses under a top-level page of its addresses only.
 // Dynamic rule 5 sets Sec-Fetch-Site: none on the receiver's own top-level
 // requests. Dynamic rules 2 and 4 (one list for every tab, before part 1a)
 // are gone: the worker removes them at its start and at each set_scopes.
@@ -172,6 +176,7 @@ const FRAMES = ["sub_frame", "object"];
 // frames from any host (O11). topDomains needs Chrome 141.
 export function scopeRules(id, entries, tabIds) {
   if (isPublicList(entries)) return publicAllowRules(id, tabIds, entries.exclude);
+  if (isAddressList(entries)) return addressRules(id, entries.addresses, tabIds);
   return [
     { id, priority: 2, action: { type: "allow" }, condition: { requestDomains: [...entries], resourceTypes: MAIN, tabIds: [...tabIds] } },
     { id: id + 1, priority: 2, action: { type: "allow" }, condition: { topDomains: [...entries], resourceTypes: FRAMES, tabIds: [...tabIds] } },
@@ -209,6 +214,30 @@ export function publicAllowRules(id, tabIds, exclude = []) {
     { id: id + 1, priority: 2, action: { type: "allow" }, condition: condition(FRAMES) },
   ];
 }
+// The address rules (C4 and C5, addresses): the model names a scope's pair
+// addressRulesName(scope), never a list name, "*" or a public pair's name.
+// requestDomains and topDomains match an IPv6 host only in its bracketed
+// form, and an address only exactly (measured on Chromium 156 only: "[::1]"
+// matched http://[::1]:<port>/, "::1" and "0:0:0:0:0:0:0:1" did not;
+// "127.0.0.1" matched http://127.0.0.1:<port>/, also with a user part and as
+// 0x7f.1; "[2001:db8::2]" did not match [2001:db8::1]; "[::ffff:a00:101]"
+// and "10.0.1.1" did not match each other). A set_scopes writes every
+// scope's rules in one call, so a Chrome that refused this form would fail
+// every scope closed.
+// Without topDomains any page of the tab (data:, about:blank, a public site)
+// could frame the address: static rule 3 kept that out before.
+export const addressRulesName = (scope) => "*addresses:" + scope;
+export const isAddressList = (x) => x !== null && typeof x === "object" && !Array.isArray(x) && Array.isArray(x.addresses);
+export const addressDomain = (a) => (a.includes(":") ? `[${a}]` : a);
+export function addressRules(id, addresses, tabIds) {
+  const domains = addresses.map(addressDomain);
+  return [
+    { id, priority: 2, action: { type: "allow" }, condition: { requestDomains: [...domains], resourceTypes: MAIN, tabIds: [...tabIds] } },
+    { id: id + 1, priority: 2, action: { type: "allow" }, condition: { requestDomains: [...domains], topDomains: [...domains], resourceTypes: FRAMES, tabIds: [...tabIds] } },
+  ];
+}
+const noRule = (entries) => (isAddressList(entries) ? entries.addresses.length === 0 : !isPublicList(entries) && entries.length === 0);
+
 export function publicBlockRule(tabIds, exclude = []) {
   return { id: PUBLIC_BLOCK_RULE_ID, priority: PUBLIC_BLOCK_PRIORITY, action: { type: "block" }, condition: { regexFilter: publicBlockFilter(exclude), resourceTypes: [...ALL_TYPES], tabIds: [...tabIds] } };
 }
@@ -557,7 +586,7 @@ export class SessionRules {
     let id = FIRST_SCOPE_RULE_ID;
     for (const name of [...model.keys()].sort()) {
       const { entries, tabIds } = model.get(name);
-      if ((!isPublicList(entries) && entries.length === 0) || tabIds.length === 0) continue;
+      if (noRule(entries) || tabIds.length === 0) continue;
       ids.set(name, id);
       add.push(...scopeRules(id, entries, tabIds));
       id += 2;
@@ -615,7 +644,7 @@ export class SessionRules {
       if (old !== undefined) remove.push(old, old + 1);
       ids.delete(name);
       const m = model.get(name);
-      if (!m || (!isPublicList(m.entries) && m.entries.length === 0) || m.tabIds.length === 0) continue;
+      if (!m || noRule(m.entries) || m.tabIds.length === 0) continue;
       const id = old ?? this.#free(ids);
       ids.set(name, id);
       add.push(...scopeRules(id, m.entries, m.tabIds));

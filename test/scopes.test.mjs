@@ -32,7 +32,9 @@ const tabIdsOf = (f, id) => noFloor(f.sessionRules_).find((r) => r.id === id)?.c
 test("each set_scopes vector applies in the receiver by C4's rules, with its count in refused and each scope's list", () => {
   for (const v of [...S.cases, ...S.raw.map((r) => ({ ...r, in: JSON.parse(r.json) }))]) {
     const a = parseScopes(v.in);
-    assert.deepEqual(applied(a), v.applies, v.note);
+    const { addresses = {}, ...rest } = v.applies;
+    assert.deepEqual(applied(a), rest, v.note);
+    assert.deepEqual(a.addresses, addresses, `${v.note}: addresses`);
     assert.equal(a.refused, v.refused, `${v.note}: refused`);
     for (const [scope, list] of Object.entries(v.listOf ?? {})) assert.equal(a.listOf(scope), list, `${v.note}: the list of ${scope}`);
   }

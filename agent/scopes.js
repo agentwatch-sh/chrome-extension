@@ -2,7 +2,7 @@
 // one set_scopes object by C4's rules and gives what applies, with the count
 // of what it refused. The relay applies the same rules to its allowlist line;
 // test/vectors/scopes.json checks both sides.
-import { covers, normalizeEntry } from "./lib/domains.js";
+import { covers, normalizeAddress, normalizeEntry } from "./lib/domains.js";
 
 // C11's scope pattern: list names and local scopes share it.
 export const SCOPE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -55,6 +55,11 @@ export function isPublicHost(host, exclude = []) {
   return !under(h, PUBLIC_NOT) && !under(h, exclude);
 }
 
+// The cap of a list's addresses (C5), so of a scope's value in C4.
+export const MAX_ADDRESSES = 32;
+export const ADDRESSES = "addresses";
+const NO_ADDRESSES = Object.freeze([]);
+
 // A scope's public list (entriesOf of a "*" scope).
 export const isPublicList = (x) => x !== null && typeof x === "object" && !Array.isArray(x) && x.public === true;
 
@@ -70,16 +75,22 @@ const normalized = (e) => {
   const r = normalizeEntry(e);
   return r.ok && r.entry === e;
 };
+const canonicalAddress = (e) => {
+  const r = normalizeAddress(e);
+  return r.ok && r.entry === e;
+};
 
 // What applies of one set_scopes. lists: list name -> its valid entries (a
 // list that applies as absent is not there). scopes: scope -> a list name or
 // null. default: a valid name or null. operator: "*", a list name of lists,
 // or null (choice 3 of the design: what the marked tabs may open). applied: scopes
 // and lists are objects (C5: only an applied set_scopes sweeps, and only an
-// applied one is the reference of the new entries).
+// applied one is the reference of the new entries). addresses: scope -> its
+// addresses (C4), only for a local scope that has a list in this object.
 export class ScopeSet {
-  constructor({ lists = {}, scopes = {}, default: def = null, operator = null, refused = 0, applied = false, exclude = [], repo = false } = {}) {
+  constructor({ lists = {}, scopes = {}, default: def = null, operator = null, refused = 0, applied = false, exclude = [], repo = false, addresses = {} } = {}) {
     this.lists = lists;
+    this.addresses = addresses;
     // The names that a "*" scope may not open (C4, exclude), and its public list.
     this.exclude = Object.freeze([...exclude]);
     this.publicList = Object.freeze({ public: true, exclude: this.exclude });
@@ -123,6 +134,10 @@ export class ScopeSet {
     return name === null ? null : this.lists[name];
   }
 
+  addressesOf(scope) {
+    return typeof scope === "string" && Object.hasOwn(this.addresses, scope) ? this.addresses[scope] : NO_ADDRESSES;
+  }
+
   // A marked tab's list (C5): ANY with "*", the entries of the named list,
   // or null (no list).
   markEntries() {
@@ -142,7 +157,9 @@ export class ScopeSet {
 // Before the first set_scopes after the worker's start: no list, no scope.
 export const NO_SCOPES = new ScopeSet();
 
-export function parseScopes(msg) {
+// withAddresses: the hello lists the feature ADDRESSES; without it the key
+// addresses is ignored, as an older receiver ignores it.
+export function parseScopes(msg, { addresses: withAddresses = true } = {}) {
   const m = isObj(msg) ? msg : {};
   let refused = 0;
   const lists = {};
@@ -201,13 +218,33 @@ export function parseScopes(msg) {
     else refused += 1;
   }
   const exclude = star && Object.hasOwn(m, "exclude") ? [...new Set(m.exclude)] : [];
-  return new ScopeSet({ lists, scopes, default: def, operator, refused, applied: isObj(m.lists) && isObj(m.scopes), exclude, repo });
+  const addresses = {};
+  if (withAddresses && Object.hasOwn(m, "addresses")) {
+    if (!isObj(m.addresses)) refused += 1;
+    else {
+      // A remote scope never gets addresses: a serving box never opens an
+      // address of another box's network. The blanket stays public-only.
+      const hasList = (scope) => isName(scope) && !blanket && Object.hasOwn(scopes, scope)
+        && (scopes[scope] === PUBLIC || (scopes[scope] !== null && Object.hasOwn(lists, scopes[scope])));
+      for (const [scope, v] of Object.entries(m.addresses)) {
+        if (!hasList(scope) || !Array.isArray(v) || v.length > MAX_ADDRESSES || new Set(v).size !== v.length) {
+          refused += 1 + (Array.isArray(v) ? v.length : 0); // the key, and each entry of its array
+          continue;
+        }
+        const ok = v.filter(canonicalAddress);
+        refused += v.length - ok.length;
+        addresses[scope] = Object.freeze(ok);
+      }
+    }
+  }
+  return new ScopeSet({ lists, scopes, default: def, operator, refused, applied: isObj(m.lists) && isObj(m.scopes), exclude, repo, addresses });
 }
 
 // C5's worker removal: true when some scope has a list in last and in next,
-// and next's list lacks an entry of last's. A local scope that neither object
-// names has the default list in each. The operator value counts as one more
-// scope's list: a change from "*" to a list, or a list that loses an entry.
+// and next's list lacks an entry of last's (its addresses count as entries
+// too). A local scope that neither object names has the default list in
+// each. The operator value counts as one more scope's list: a change from
+// "*" to a list, or a list that loses an entry.
 // No last (the first set_scopes after the worker's start): true.
 export function shrinks(last, next) {
   if (!last) return true;
@@ -222,6 +259,9 @@ export function shrinks(last, next) {
   };
   const names = new Set([...Object.keys(last.scopes), ...Object.keys(next.scopes)]);
   for (const s of names) if (lost(last.entriesOf(s), next.entriesOf(s))) return true;
+  for (const s of Object.keys(last.addresses)) {
+    if (next.listOf(s) !== null && last.addressesOf(s).some((a) => !next.addressesOf(s).includes(a))) return true;
+  }
   if (lost(last.defaultEntries(), next.defaultEntries())) return true;
   const a = last.markEntries();
   const b = next.markEntries();
