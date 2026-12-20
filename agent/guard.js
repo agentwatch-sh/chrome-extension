@@ -8,10 +8,10 @@
 // tab's covered set does not cover, the receiver sends the tab to about:blank
 // (tabs.update) and sends blocked. The covered set of a tab, by the lists of
 // the last set_scopes (as the scope rules use them): the restore tab of a
-// running import has its domain; any other tab has Receiver.tabList(): a tab
-// of a scope its scope's list, a marked tab its operator value (every host
-// with "*"), a tab of the orphan set none, any other tab of no scope the
-// union of the lists.
+// running import has its domain; any other tab has Receiver.tabCovers(): a
+// tab of a scope its scope's list and its scope's addresses (C4), a marked
+// tab its operator value (every host with "*"), a tab of the orphan set none,
+// any other tab of no scope the union of the lists.
 //
 // blocked: {"t":"blocked","tab":<id>,"host":"<host>","scope":<scope or
 // null>,"from":<host or null>}. scope is the tab's scope when the notice
@@ -33,7 +33,6 @@
 import { call } from "./attach.js";
 import { covers } from "./lib/domains.js";
 import { BLOCKED } from "./popups.js";
-import { listCovers } from "./scopes.js";
 import { webUrl } from "./tabs.js";
 
 const isBlank = (url) => typeof url === "string" && /^about:blank([?#]|$)/.test(url);
@@ -66,7 +65,7 @@ export class Guard {
       const domain = r.att.restoreDomain(tabId);
       return domain !== null && covers(domain, host);
     }
-    return listCovers(r.tabList(tabId, r.map.current), host);
+    return r.tabCovers(tabId, r.map.current, host);
   }
 
   // The tab's last listed host, or null.

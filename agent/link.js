@@ -45,8 +45,10 @@ const MAX_WAITING = 100;
 // sets a profile's session cookies with them and opens no window;
 // "cookies_keep" says that session_cookies_set takes expires and that it has
 // cookies_remove (C4, the session cookies), so the service keeps a program's
-// sign-ins on disk with them. A reader tests each feature for membership.
-export const FEATURES = Object.freeze(["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload", "session_cookies", "cookies_keep"]);
+// sign-ins on disk with them; "addresses" says that it applies set_scopes'
+// addresses (C4), so the service sends that key only to it. A reader tests
+// each feature for membership.
+export const FEATURES = Object.freeze(["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload", "session_cookies", "cookies_keep", "addresses"]);
 
 // The daemon drops the link at a message over MAX_TO_DAEMON (wire.js). So a
 // bridge res over it goes in parts up to maxResult (C10), any other res over

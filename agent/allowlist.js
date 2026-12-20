@@ -19,7 +19,7 @@ import { exportStorage } from "./exporter.js";
 import { importState } from "./importer.js";
 import { receiver } from "./receiver.js";
 import { REMOVAL_WAIT_MS } from "./removals.js";
-import { listCovers, parseScopes, shrinks } from "./scopes.js";
+import { ADDRESSES, parseScopes, shrinks } from "./scopes.js";
 import { readSessionCookies, removeCookies, setSessionCookies } from "./session-cookies.js";
 import { tabUrl } from "./tabs.js";
 import { removeWorkers } from "./workers.js";
@@ -106,10 +106,10 @@ function picks(r, next, t, swept) {
   if (by === null) return false;
   const u = tabUrl(t);
   if (u === null) return false;
-  // The tab's list: none for a tab of the orphan set, its scope's list, a
-  // marked tab's operator value, or the union of the lists for any other tab
-  // of no scope.
-  return !listCovers(r.tabList(id, by), u.hostname);
+  // The tab's list: none for a tab of the orphan set, its scope's list (and
+  // its scope's addresses), a marked tab's operator value, or the union of
+  // the lists for any other tab of no scope.
+  return !r.tabCovers(id, by, u.hostname);
 }
 
 // True when promise gives true within REMOVAL_WAIT_MS.
@@ -122,7 +122,7 @@ function within(r, promise) {
 }
 
 async function apply(r, s, msg) {
-  const next = parseScopes(msg);
+  const next = parseScopes(msg, { addresses: r.features.includes(ADDRESSES) });
   r.map.current = next;
   if (next.applied) r.map.applyReference(next);
   let failure = null;

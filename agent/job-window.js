@@ -70,7 +70,7 @@ export async function minimizeWindow(chrome, clock, windowId, get) {
 }
 
 export class JobWindow {
-  #r; // the Receiver: chrome, map, removals, serial, listName, rules, orphanClose
+  #r; // the Receiver: chrome, map, removals, serial, ruleNames, rules, orphanClose
   #windows = new Set(); // the job windows
   #tabs = new Set(); // the job popups and replaced job tabs with a key jobtab:<id> (and those of the copy at the start)
   // At the worker's start with a job window in the copy: every incognito tab
@@ -328,7 +328,7 @@ export class JobWindow {
     this.#firsts.add(tab.id);
     this.#windowOf.set(tab.id, win.id);
     opened();
-    const ruled = r.rules.replaceLists([r.listName(scope)]);
+    const ruled = r.rules.replaceLists(r.ruleNames(scope));
     const [a, b] = await Promise.allSettled([ruled, keyed]);
     if (a.status === "rejected" || b.status === "rejected") {
       // A failed rule update fails closed, and so does a failed key: the job window ends.

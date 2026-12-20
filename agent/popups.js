@@ -53,6 +53,7 @@
 // No log line holds a URL or a host.
 import { call } from "./attach.js";
 import { HOLD_MAX_MS } from "./hold.js";
+import { addressHostCovers } from "./lib/domains.js";
 import { listCovers } from "./scopes.js";
 
 export const NEW_TAB_WAIT_MS = 50;
@@ -76,6 +77,7 @@ class Popup {
   byOpener = false; // the opener look-up adopted it (C10: a late navigation target changes nothing)
   ruleEnd = null; // when the rule update that put it under its list ended
   entries = null; // its list then (ANY: every host; null: no list, or the update failed)
+  addresses = []; // its scope's addresses then (C4; none for a marked popup)
   navStarted = false; // a main-frame navigation that is not about:blank started
   ended = false; // an end condition of the held tabs.onCreated came
   phase = "open";
@@ -222,6 +224,7 @@ export class Popups {
     const cur = this.#r.map.current;
     p.ruleEnd = this.#clock.now();
     p.entries = !ok || !this.#stillIn(p) ? null : p.marked ? cur.markEntries() : cur.entriesOf(p.scope);
+    p.addresses = p.entries === null || p.marked ? [] : cur.addressesOf(p.scope);
     if (p.phase === "wait") this.#decide(p);
     this.#quiet(p.tabId);
   }
@@ -431,7 +434,7 @@ export class Popups {
   // covered the blocked host, else the notice.
   #decide(p) {
     const host = p.block.msg.host;
-    const covered = listCovers(p.entries, host) && this.#stillIn(p);
+    const covered = (listCovers(p.entries, host) || addressHostCovers(p.addresses, host)) && this.#stillIn(p);
     if (!covered) return this.#notice(p);
     // A blocked request that is not a GET (a form's POST) gets no reload.
     const method = this.#methodFor(p.tabId, p.block.url);
