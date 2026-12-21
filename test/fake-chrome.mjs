@@ -259,6 +259,7 @@ export function makeFakeChrome() {
       }),
       create: rec("windows.create", async (data) => ({ id: 800 + calls.length, ...data })),
       update: rec("windows.update", async (windowId, info) => ({ id: windowId, ...info })),
+      remove: rec("windows.remove", async () => {}),
     },
     downloads: {
       search: rec("downloads.search", async () => []),

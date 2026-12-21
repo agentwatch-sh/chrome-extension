@@ -229,14 +229,14 @@ frames, the channels, the parts and the messages stay, and the shim sends the sa
 stage 3, and on a box whose switch is off, the daemon is the party, as below.
 
 - receiver -> daemon:
-  `{"t":"hello","v":2,"version":"<manifest version>","channels":["main","bridge"],"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload","session_cookies","cookies_keep","addresses"]}`
+  `{"t":"hello","v":2,"version":"<manifest version>","channels":["main","bridge"],"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload","session_cookies","cookies_keep","addresses","close_all"]}`
   (`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the
   card payment's pay act requests, below, a local scope's `"*"` of the blanket profile, below, the repo shape of
   the repo profiles, below, the storage export, below, a remote scope's `"*"` in the repo shape, below, the
   triggered jobs' job window, below, the receiver's self-reload, below, the session cookies, below, and the kept
   cookies of a program's profile, below: the field `expires` of `session_cookies_set`, the field `ends` of
   `session_cookies_read` and the request `cookies_remove`, and the IP addresses of a list, below: the key
-  `addresses` of `set_scopes`);
+  `addresses` of `set_scopes`, and the close before a stop, below: the request `close_all`);
   `{"t":"res","id":"<id>","ok":true,"data":{...}}` or `{"t":"res","id":"<id>","ok":false,"error":"<text>"}`
   (a res on the bridge channel also has `"ch":"bridge"`, and its `data` can also be a list or `null`:
   C10);
@@ -274,14 +274,16 @@ stage 3, and on a box whose switch is off, the daemon is the party, as below.
   `act_end`; the two requests of the card payment's pay act (below): `pay_cookies_copy` and
   `pay_merchant_block`; the request of PageFetch's fetch window (below): `fetch_end`; the request of the
   storage export (below): `export_storage`; the two requests of the triggered jobs' job window (below):
-  `job_cookies` and `job_end`; and the three requests of the session cookies (below): `session_cookies_read`,
-  `session_cookies_set` and `cookies_remove`.
+  `job_cookies` and `job_end`; the three requests of the session cookies (below): `session_cookies_read`,
+  `session_cookies_set` and `cookies_remove`; and the request of the close before a stop (below): `close_all`.
 - Ids are strings. The daemon waits 10 s for `ping` and `set_scopes`, 120 s for `import`; from stage 3, agent-browser's
   service waits 120 s for `export_storage` (the storage export, below). The act's caller waits 10 s for `act_rules`,
   `act_cookies` and `act_end`, and 10 s for `pay_cookies_copy` and `pay_merchant_block`. The fetch's caller waits 10 s
   for `fetch_end`. The job's caller waits 10 s for `job_cookies` and for each `job_end`. From stage 3, agent-browser's
   service waits at most 8 s for each `session_cookies_read` and at most 20 s for each `session_cookies_set` and each
-  `cookies_remove` (agent-browser C12, the session cookies across a stop; the session cookies, below).
+  `cookies_remove` (agent-browser C12, the session cookies across a stop; the session cookies, below). From stage 3,
+  agent-browser's service waits at most 3 s for `close_all` (agent-browser C12, the stops; the close before a stop,
+  below).
 - The receiver's self-reload (the feature `self_reload`). The receiver's program holds its own version
   (`PROGRAM_VERSION` in `agent/sw.js`). The worker registers its listeners first. Then, before the receiver's
   startup and before the native port connects, it compares that version with the manifest's version. When they
@@ -1039,6 +1041,42 @@ daemon never sends them.
   blocked there (it fails closed). From stage 3 an older agent-browser service sends no key, so no address opens.
 - The shared vectors: `test/vectors/addresses.json` (C5's address rule), `test/vectors/scopes.json` (the cases marked
   `"feature":"addresses"`) and `test/vectors/hello.json` (the features).
+
+**The close before a stop (`close_all`; the receiver 0.3.33).** Chrome writes its cookie and site-data changes (the
+cookie store, `localStorage`) to the profile's folder in batches, and a SIGTERM drops the batch that it has not
+written yet. Once the profile's last window closes, Chrome writes them. From stage 3 agent-browser's service sends
+`close_all` before it signals a Chrome that it stops (agent-browser C12, the stops); agentwatch's daemon never sends
+it.
+
+- The feature. A receiver with this part has the feature `"close_all"` in its hello's `features`. The hello line above
+  and `test/vectors/hello.json` hold it. From stage 3 agent-browser's service sends `close_all` only to such a
+  receiver; an older receiver answers it `unknown op`.
+- The request: `{"t":"req","id":"<id>","op":"close_all"}` ->
+  `{"windows":<windows found>,"closed":<windows closed in time>}`. The receiver reads every window of each type
+  (`chrome.windows.getAll` with `windowTypes` `["normal","popup","panel","app","devtools"]`), normal and incognito,
+  and calls `chrome.windows.remove` for each, all at once. No removal queue and no window rule (C10) applies: the
+  browser's last window closes too. A remove that fails, or that has not answered by the bound, counts only in
+  `windows`. The request takes no other key, and it needs no `set_scopes`.
+- The bound. A page's `beforeunload` dialog can hold a remove. So the answer comes `CLOSE_ALL_MS = 2000` ms after the
+  request at the latest, with the removes that answered by then. A `windows.getAll` that has not answered by then
+  gives `{"windows":0,"closed":0}`; one that fails fails the request with its error.
+- No client reaches it. The request is on channel `main`, which from stage 3 carries only agent-browser's service's
+  own requests. A client of the relay reaches the receiver only through the bridge channel (C10), and no bridge op
+  closes a window with no window rule: the bridge answers an op `close_all` `unknown op`, and a client's
+  `Browser.close` never reaches Chrome (the relay's model answers it itself, agent-browser C11).
+- After the answer. On Linux a headed Chrome exits by itself once its last window closes, often before the answer can
+  go. A Chrome on a Mac, and a headless Chrome, keep running with no window; from stage 3 agent-browser's service
+  waits a short time and then signals it as before (agent-browser C12, the stops).
+- Measured on Chromium 156 (2026-12-21). A page set a persistent cookie and a `localStorage` value, and 0.1 s later
+  every page target closed (so every window did). Headless, then SIGTERM to the process group: 0 ms after the close
+  both were lost after a new start in 3 of 3 runs; 250 ms, 500 ms and 1 s after it both stayed in 3 of 3 runs each;
+  with no close both were lost in 2 of 2 runs. Headed (on Xvfb): Chrome exited by itself 108 to 118 ms after the
+  close, and both stayed in 3 of 3 runs; with no close and SIGTERM both were lost. The receiver's own calls (every
+  window closed from its worker with `chrome.windows.remove`, a cookie set 3 s before, SIGTERM 1 s later): the cookie
+  stayed in 2 of 2 runs, and with no close it was lost in 2 of 2 runs. A CDP `Browser.close` through
+  `chrome.debugger` is no way: on an extension's tab session Chrome answers
+  `{"code":-32601,"message":"'Browser.close' wasn't found"}`.
+- The shared vector: `test/vectors/hello.json` (the features).
 
 ### C5. The allowlist and the block
 
