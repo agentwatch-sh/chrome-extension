@@ -4,9 +4,10 @@
 // the profile's last window closes, Chrome writes them (measured on Chromium
 // 156: C4). So every window goes, of each type, normal and incognito, with
 // chrome.windows.remove itself: never through the removal queue, whose window
-// rule keeps a tab open. A Chrome with no window of the default context (a
-// start with --no-startup-window) has no window to close, so the close first
-// opens one there (minimized on a Mac, best effort, so that no window shows).
+// rule keeps a tab open. A Chrome with no normal window of the default context
+// (a start with --no-startup-window) has no such window to close, so the close
+// first opens one there (minimized on a Mac, best effort, so that no window
+// shows).
 // A page's beforeunload dialog can hold a remove, so the answer comes
 // CLOSE_ALL_MS after the request at the latest. On Linux a headed Chrome
 // exits after its last window, often before the answer can go.
@@ -20,8 +21,9 @@ export const OPENED_WINDOW = Object.freeze({ url: "about:blank", focused: false 
 
 const OVER = Symbol("over");
 
-// {windows: <windows to close, the opened one too>, closed: <removes that Chrome answered in time with no error>,
-// opened: <1 when the close opened a window first, else 0>}.
+// {listed: <false when windows.getAll had not answered by the bound>, windows: <windows to close: the found ones and the
+// one to open>, closed: <removes that Chrome answered in time with no error>, opened: <1 when the close opened a window
+// first, else 0>}. So closed < windows, or listed false, says that the close may have written nothing.
 export async function closeAll(chrome, opts = {}) {
   const setTimer = opts.setTimer || ((fn, ms) => setTimeout(fn, ms));
   const clearTimer = opts.clearTimer || ((h) => clearTimeout(h));
@@ -32,24 +34,30 @@ export async function closeAll(chrome, opts = {}) {
   });
   try {
     const all = await Promise.race([call(() => chrome.windows.getAll({ windowTypes: [...WINDOW_TYPES] })), over]);
-    if (all === OVER) return { windows: 0, closed: 0, opened: 0 };
+    if (all === OVER) return { listed: false, windows: 0, closed: 0, opened: 0 };
     const found = Array.isArray(all) ? all : [];
     const ids = [...new Set(found.map((w) => w && w.id).filter(Number.isInteger))];
-    let opened = 0;
-    if (!found.some((w) => w && Number.isInteger(w.id) && w.incognito !== true)) {
-      const made = await Promise.race([openWindow(chrome, isMac).catch(() => null), over]);
-      if (made === OVER) return { windows: ids.length, closed: 0, opened: 0 };
+    let opened = 0, missing = 0;
+    // Only a normal window of the default context: closing a popup, an app or a devtools window ends no profile browser.
+    if (!found.some((w) => w && Number.isInteger(w.id) && w.type === "normal" && w.incognito !== true)) {
+      const opening = openWindow(chrome, isMac);
+      const made = await Promise.race([opening.catch(() => null), over]);
+      if (made === OVER) {
+        // Chrome can still give the window after the bound: it closes then, and no one waits for it.
+        opening.then((w) => (w && Number.isInteger(w.id) ? call(() => chrome.windows.remove(w.id)) : null)).catch(() => {});
+        return { listed: true, windows: ids.length + 1, closed: 0, opened: 0 };
+      }
       if (made && Number.isInteger(made.id) && !ids.includes(made.id)) {
         ids.push(made.id);
         opened = 1;
-      }
+      } else missing = 1;
     }
     let closed = 0;
     const removes = ids.map((id) => call(() => chrome.windows.remove(id)).then(() => {
       closed += 1;
     }, () => {}));
     await Promise.race([Promise.all(removes), over]);
-    return { windows: ids.length, closed, opened };
+    return { listed: true, windows: ids.length + missing, closed, opened };
   } finally {
     clearTimer(handle);
   }

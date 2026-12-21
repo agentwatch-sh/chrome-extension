@@ -1052,22 +1052,28 @@ it.
   and `test/vectors/hello.json` hold it. From stage 3 agent-browser's service sends `close_all` only to such a
   receiver; an older receiver answers it `unknown op`.
 - The request: `{"t":"req","id":"<id>","op":"close_all"}` ->
-  `{"windows":<windows to close>,"closed":<windows closed in time>,"opened":<0 or 1>}`. The receiver reads every
+  `{"listed":<true or false>,"windows":<windows to close>,"closed":<windows closed in time>,"opened":<0 or 1>}`. The receiver reads every
   window of each type (`chrome.windows.getAll` with `windowTypes` `["normal","popup","panel","app","devtools"]`),
   normal and incognito, and calls `chrome.windows.remove` for each, all at once. No removal queue and no window rule
   (C10) applies: the browser's last window closes too. A remove that fails, or that has not answered by the bound,
   counts only in `windows`. The request takes no other key, and it needs no `set_scopes`.
-- No window of the default context (the receiver 0.3.33). A Chrome that started with `--no-startup-window` and never
-  opened a window, or one with only incognito windows, has no window of the default context to close, so the close
-  would write nothing. Then the receiver first calls `chrome.windows.create({"url":"about:blank","focused":false})`,
+- No normal window of the default context (the receiver 0.3.33). A Chrome that started with `--no-startup-window` and
+  never opened a window, or one with only incognito windows or only windows of another type (a popup, a panel, an app,
+  devtools), has no window of type `normal` with `incognito` false to close, so the close would write nothing. Then the
+  receiver first calls `chrome.windows.create({"url":"about:blank","focused":false})`,
   and on a Mac (`chrome.runtime.getPlatformInfo`) with `"state":"minimized"` too, best effort as the fetch window
   (C10): when the window that Chrome gives is not `minimized`, one `chrome.windows.update` with
   `{"state":"minimized"}`, and a failure logs one warning; no read follows, as the window closes at once. That window
-  counts in `windows`, and `opened` is 1; an open that fails gives `opened` 0, and the other windows still close. The
-  open is inside the bound below.
+  counts in `windows`, and `opened` is 1. An open that fails, or that has not answered by the bound, still counts in
+  `windows` and not in `closed`, with `opened` 0, and the other windows still close; a window that Chrome gives after
+  the bound closes when it comes (`chrome.windows.remove`, best effort), with no wait. The open is inside the bound
+  below.
 - The bound. A page's `beforeunload` dialog can hold a remove. So the answer comes `CLOSE_ALL_MS = 2000` ms after the
   request at the latest, with the removes that answered by then. A `windows.getAll` that has not answered by then
-  gives `{"windows":0,"closed":0,"opened":0}`; one that fails fails the request with its error.
+  gives `{"listed":false,"windows":0,"closed":0,"opened":0}`; one that fails fails the request with its error. Each
+  other answer has `listed` true. So `listed` false, or `closed` below `windows`, says that the close may have written
+  nothing; from stage 3 agent-browser's service then logs that the last writes may be lost (agent-browser C12, the
+  stops).
 - No client reaches it. The request is on channel `main`, which from stage 3 carries only agent-browser's service's
   own requests. A client of the relay reaches the receiver only through the bridge channel (C10), and no bridge op
   closes a window with no window rule: the bridge answers an op `close_all` `unknown op`, and a client's
