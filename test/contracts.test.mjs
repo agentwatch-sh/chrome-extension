@@ -186,7 +186,7 @@ test("C4 states the set_scopes request and answer, and the receiver's hello with
   assert.ok(C4.includes("`" + JSON.stringify({ ...helloV.hello, version: "<manifest version>" }) + "`"), "C4 shows the hello");
   // The feature act: the act of the stored sign-ins (board ab-v16.97.3); the feature fetch: PageFetch's fetch window (board ab-v16.102);
   // the feature blanket: a local scope's "*" (board ab-4wh.2).
-  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload", "session_cookies", "cookies_keep", "addresses"]);
+  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload", "session_cookies", "cookies_keep", "addresses", "close_all"]);
   assert.deepEqual(helloV.hello.channels, CHANNELS);
   assert.ok(C4.includes("`test/vectors/hello.json`") && C4.includes("`test/vectors/scopes.json`"), "C4 names the vectors");
 });
@@ -2062,7 +2062,7 @@ test("C4 states the act's three requests with their shapes, their checks in orde
     "The shared vector: `test/vectors/act.json`",
   ]) assert.ok(says(act, s), `C4 says: ${s}`);
   assert.ok(says(C4, "The act's caller waits 10 s for `act_rules`, `act_cookies` and `act_end`, and 10 s for `pay_cookies_copy` and `pay_merchant_block`."));
-  assert.ok(says(C4, "(`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the card payment's pay act requests, below, a local scope's `\"*\"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope's `\"*\"` in the repo shape, below, the triggered jobs' job window, below, the receiver's self-reload, below, the session cookies, below, and the kept cookies of a program's profile, below: the field `expires` of `session_cookies_set`, the field `ends` of `session_cookies_read` and the request `cookies_remove`, and the IP addresses of a list, below: the key `addresses` of `set_scopes`)"));
+  assert.ok(says(C4, "(`features`: the allowlists, below, the act of the stored sign-ins, below, PageFetch's fetch window, below, the card payment's pay act requests, below, a local scope's `\"*\"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope's `\"*\"` in the repo shape, below, the triggered jobs' job window, below, the receiver's self-reload, below, the session cookies, below, and the kept cookies of a program's profile, below: the field `expires` of `session_cookies_set`, the field `ends` of `session_cookies_read` and the request `cookies_remove`, and the IP addresses of a list, below: the key `addresses` of `set_scopes`, and the close before a stop, below: the request `close_all`)"));
   for (const e of actV.errors.main) assert.ok(act.includes("`" + e + "`"), `C4 names the error ${e}`);
   assert.deepEqual(actV.features, helloV.hello.features);
 });
@@ -2358,7 +2358,7 @@ test("C4 states PageFetch's fetch window: the feature fetch by membership, fetch
   ]) assert.ok(says(part, s), `C4 says: ${s}`);
   for (const e of fetchV.errors.main) assert.ok(part.includes("`" + e + "`"), `C4 names the error ${e}`);
   assert.ok(says(C4, "The fetch's caller waits 10 s for `fetch_end`."));
-  assert.ok(says(C4, "the request of PageFetch's fetch window (below): `fetch_end`; the request of the storage export (below): `export_storage`; the two requests of the triggered jobs' job window (below): `job_cookies` and `job_end`; and the three requests of the session cookies (below): `session_cookies_read`, `session_cookies_set` and `cookies_remove`."));
+  assert.ok(says(C4, "the request of PageFetch's fetch window (below): `fetch_end`; the request of the storage export (below): `export_storage`; the two requests of the triggered jobs' job window (below): `job_cookies` and `job_end`; the three requests of the session cookies (below): `session_cookies_read`, `session_cookies_set` and `cookies_remove`; and the request of the close before a stop (below): `close_all`."));
   assert.deepEqual(fetchV.features, helloV.hello.features);
   assert.ok(says(protocol, "A receiver without it answers `fetch_end` `unknown op` (channel `main`) and the mark `fetch` of `windows.create` `bad args`."));
 });
@@ -2611,7 +2611,7 @@ test("the secure card checkout's pay act: C4's two requests, the feature pay, an
     "the act's caller ends the act at that error.",
     "reads no store of the default context for the act (the one exception is `pay_cookies_copy`, below, which answers no value)",
   ]) assert.ok(says(C4, t), t);
-  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload","session_cookies","cookies_keep","addresses"]'));
+  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload","session_cookies","cookies_keep","addresses","close_all"]'));
   assert.ok(says(C5, "Rule 90, the card payment's merchant rule (the secure card checkout; C4, `pay_merchant_block`): session rule id 90, priority 4"));
   assert.ok(says(C5, "rule 90 also blocks the merchant's requests of a worker of the act's own context: a stated limit."));
 });
@@ -2650,8 +2650,8 @@ test("the blanket profile (board ab-4wh): C4's part states the feature blanket, 
     'The shared vectors: `test/vectors/scopes.json` holds objects with `"*"` (also a remote scope\'s) and a sweep with `"*"`, and `test/vectors/hello.json` the feature.',
   ]) assert.ok(says(part, s), `C4 says: ${s.slice(0, 120)}`);
   // The receiver 0.3.16 (board ab-4wh.2): the hello line and its vector hold the feature; the old texts of T1 are gone.
-  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload","session_cookies","cookies_keep","addresses"]') && says(C4, 'a local scope\'s `"*"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope\'s `"*"` in the repo shape, below, the triggered jobs\' job window, below, the receiver\'s self-reload, below, the session cookies, below, and the kept cookies of a program\'s profile, below: the field `expires` of `session_cookies_set`, the field `ends` of `session_cookies_read` and the request `cookies_remove`, and the IP addresses of a list, below: the key `addresses` of `set_scopes`);'));
-  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload", "session_cookies", "cookies_keep", "addresses"]);
+  assert.ok(says(C4, '"features":["scopes","act","fetch","pay","blanket","repo_scopes","export_storage","travel_scopes","job","self_reload","session_cookies","cookies_keep","addresses","close_all"]') && says(C4, 'a local scope\'s `"*"` of the blanket profile, below, the repo shape of the repo profiles, below, the storage export, below, a remote scope\'s `"*"` in the repo shape, below, the triggered jobs\' job window, below, the receiver\'s self-reload, below, the session cookies, below, and the kept cookies of a program\'s profile, below: the field `expires` of `session_cookies_set`, the field `ends` of `session_cookies_read` and the request `cookies_remove`, and the IP addresses of a list, below: the key `addresses` of `set_scopes`, and the close before a stop, below: the request `close_all`);'));
+  assert.deepEqual(helloV.hello.features, ["scopes", "act", "fetch", "pay", "blanket", "repo_scopes", "export_storage", "travel_scopes", "job", "self_reload", "session_cookies", "cookies_keep", "addresses", "close_all"]);
   for (const old of ["get it with the receiver 0.3.16 (board ab-4wh.2)", "and C5 gets its rule with that build", "as a list's frame rule loads them", "board ab-4wh.2 adds the objects with"]) assert.ok(!says(C4, old), `the old text is gone: ${old}`);
   // C5 states the public rules with the code's values.
   for (const t of [
@@ -2847,7 +2847,7 @@ test("the session cookies: C4's part states session_cookies_read and session_coo
   assert.ok(says(C4, "From stage 3, agent-browser's service waits at most 8 s for each `session_cookies_read` and at most 20 s for each `session_cookies_set` and each `cookies_remove` (agent-browser C12, the session cookies across a stop; the session cookies, below)."));
   assert.ok(!says(C4, "waits 10 s for each `session_cookies_read`") && !says(C4, "waits 10 s for each of the two requests"), "the old waits are gone");
   assert.ok(FEATURES.includes("session_cookies") && helloV.hello.features.includes("session_cookies"));
-  assert.equal(helloV.hello.features.at(-3), "session_cookies");
+  assert.equal(helloV.hello.features.at(-4), "session_cookies");
   assert.ok(typeof helloV.sessionCookiesNote === "string" && helloV.sessionCookiesNote.includes("session_cookies"));
   const link = read("agent/link.js");
   assert.match(link, /const DEFAULT_TIMEOUT_MS = 9000;/, "the link's 9 s that the text names");
@@ -2898,6 +2898,43 @@ test("the kept cookies of a program's profile: C4 states the feature cookies_kee
   assert.deepEqual([COOKIES_REMOVE_MS + COOKIES_RESTORE_MS, SESSION_COOKIES_MS], [8000, 8000]);
   assert.equal(MAX_EXPIRES_AHEAD_S, 400 * 24 * 60 * 60);
   assert.ok(FEATURES.includes("cookies_keep") && helloV.hello.features.includes("cookies_keep"));
-  assert.equal(helloV.hello.features.at(-2), "cookies_keep");
+  assert.equal(helloV.hello.features.at(-3), "cookies_keep");
   assert.ok(typeof helloV.cookiesKeepNote === "string" && helloV.cookiesKeepNote.includes("cookies_keep"));
+});
+
+// The close before a stop (agent-browser C12, the stops): C4's part states close_all, the feature, its bound and that no
+// client of the relay reaches it, with the code's values.
+test("the close before a stop: C4 states close_all, the feature close_all, the bound and that no client reaches it, with the code's values", async () => {
+  const { CLOSE_ALL_MS, OPENED_WINDOW, WINDOW_TYPES } = await import("../agent/close-all.js");
+  const { FEATURES } = await import("../agent/link.js");
+  const { mainOps } = await import("../agent/allowlist.js");
+  const { OPS } = await import("../agent/bridge.js");
+  const heading = "**The close before a stop (`close_all`; the receiver 0.3.33).**";
+  const part = flat(C4).slice(flat(C4).indexOf(heading));
+  assert.ok(flat(C4).includes(heading));
+  for (const s of [
+    "Chrome writes its cookie and site-data changes (the cookie store, `localStorage`) to the profile's folder in batches, and a SIGTERM drops the batch that it has not written yet. Once the profile's last window closes, Chrome writes them.",
+    "From stage 3 agent-browser's service sends `close_all` before it signals a Chrome that it stops (agent-browser C12, the stops); agentwatch's daemon never sends it.",
+    'A receiver with this part has the feature `"close_all"` in its hello\'s `features`. The hello line above and `test/vectors/hello.json` hold it.',
+    "an older receiver answers it `unknown op`.",
+    '`{"t":"req","id":"<id>","op":"close_all"}` -> `{"listed":<true or false>,"windows":<windows to close>,"closed":<windows closed in time>,"opened":<0 or 1>}`.',
+    'has no window of type `normal` with `incognito` false to close, so the close would write nothing.',
+    "An open that fails still counts in `windows` and not in `closed`, with `opened` 0, and the other windows still close.",
+    "An open that has not answered by the bound ends the request at once: the answer counts it and every window found in `windows`, with `closed` 0 and `opened` 0, and no other window is removed; a window that Chrome gives after the bound closes when it comes (`chrome.windows.remove`, best effort), with no wait.",
+    'gives `{"listed":false,"windows":0,"closed":0,"opened":0}`; one that fails fails the request with its error. Each other answer has `listed` true.',
+    "So `listed` false, or `closed` below `windows`, says that the close may have written nothing;",
+    `Then the receiver first calls \`chrome.windows.create(${JSON.stringify(OPENED_WINDOW)})\`, and on a Mac (\`chrome.runtime.getPlatformInfo\`) with \`"state":"minimized"\` too, best effort as the fetch window (C10)`,
+    "That window counts in `windows`, and `opened` is 1.",
+    `(\`chrome.windows.getAll\` with \`windowTypes\` \`${JSON.stringify(WINDOW_TYPES)}\`), normal and incognito, and calls \`chrome.windows.remove\` for each, all at once.`,
+    "No removal queue and no window rule (C10) applies: the browser's last window closes too.",
+    `So the answer comes \`CLOSE_ALL_MS = ${CLOSE_ALL_MS}\` ms after the request at the latest, with the removes that answered by then.`,
+    "the bridge answers an op `close_all` `unknown op`, and a client's `Browser.close` never reaches Chrome",
+    "From stage 3, agent-browser's service waits at most 3 s for `close_all`",
+  ]) assert.ok(says(part, s) || says(C4, s), `C4 says: ${s.slice(0, 120)}`);
+  assert.equal(CLOSE_ALL_MS, 2000);
+  assert.ok(FEATURES.includes("close_all") && helloV.hello.features.includes("close_all"));
+  assert.equal(helloV.hello.features.at(-1), "close_all");
+  assert.ok(typeof helloV.closeAllNote === "string" && helloV.closeAllNote.includes("close_all"));
+  assert.equal(typeof mainOps({}).close_all, "function");
+  assert.ok(!Object.hasOwn(OPS, "close_all"), "no bridge op of that name");
 });

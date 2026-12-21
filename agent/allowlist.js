@@ -15,6 +15,7 @@
 // The answer comes after all of them: {rules, closed, refused}, or the
 // first failure after the tabs closed. After it, the removal at a marked
 // tab's leave checks its recorded origins against the new lists (workers.js).
+import { closeAll } from "./close-all.js";
 import { exportStorage } from "./exporter.js";
 import { importState } from "./importer.js";
 import { receiver } from "./receiver.js";
@@ -67,6 +68,8 @@ export function mainOps(chrome) {
     session_cookies_read: (req) => readSessionCookies(chrome, req, receiver(chrome).clock),
     session_cookies_set: (req) => setSessionCookies(chrome, req, receiver(chrome).clock),
     cookies_remove: (req) => removeCookies(chrome, req, receiver(chrome).clock),
+    // The close of every window before the service stops this Chrome (C4; close-all.js).
+    close_all: () => closeAll(chrome, { ...receiver(chrome).clock, isMac: () => receiver(chrome).isMac() }),
   };
 }
 
