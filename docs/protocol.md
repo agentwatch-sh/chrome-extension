@@ -1064,10 +1064,11 @@ it.
   and on a Mac (`chrome.runtime.getPlatformInfo`) with `"state":"minimized"` too, best effort as the fetch window
   (C10): when the window that Chrome gives is not `minimized`, one `chrome.windows.update` with
   `{"state":"minimized"}`, and a failure logs one warning; no read follows, as the window closes at once. That window
-  counts in `windows`, and `opened` is 1. An open that fails, or that has not answered by the bound, still counts in
-  `windows` and not in `closed`, with `opened` 0, and the other windows still close; a window that Chrome gives after
-  the bound closes when it comes (`chrome.windows.remove`, best effort), with no wait. The open is inside the bound
-  below.
+  counts in `windows`, and `opened` is 1. An open that fails still counts in `windows` and not in `closed`, with
+  `opened` 0, and the other windows still close. An open that has not answered by the bound ends the request at once:
+  the answer counts it and every window found in `windows`, with `closed` 0 and `opened` 0, and no other window is
+  removed; a window that Chrome gives after the bound closes when it comes (`chrome.windows.remove`, best effort), with
+  no wait. The open is inside the bound below.
 - The bound. A page's `beforeunload` dialog can hold a remove. So the answer comes `CLOSE_ALL_MS = 2000` ms after the
   request at the latest, with the removes that answered by then. A `windows.getAll` that has not answered by then
   gives `{"listed":false,"windows":0,"closed":0,"opened":0}`; one that fails fails the request with its error. Each
