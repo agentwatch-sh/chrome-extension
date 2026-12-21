@@ -2905,7 +2905,7 @@ test("the kept cookies of a program's profile: C4 states the feature cookies_kee
 // The close before a stop (agent-browser C12, the stops): C4's part states close_all, the feature, its bound and that no
 // client of the relay reaches it, with the code's values.
 test("the close before a stop: C4 states close_all, the feature close_all, the bound and that no client reaches it, with the code's values", async () => {
-  const { CLOSE_ALL_MS, WINDOW_TYPES } = await import("../agent/close-all.js");
+  const { CLOSE_ALL_MS, OPENED_WINDOW, WINDOW_TYPES } = await import("../agent/close-all.js");
   const { FEATURES } = await import("../agent/link.js");
   const { mainOps } = await import("../agent/allowlist.js");
   const { OPS } = await import("../agent/bridge.js");
@@ -2917,7 +2917,9 @@ test("the close before a stop: C4 states close_all, the feature close_all, the b
     "From stage 3 agent-browser's service sends `close_all` before it signals a Chrome that it stops (agent-browser C12, the stops); agentwatch's daemon never sends it.",
     'A receiver with this part has the feature `"close_all"` in its hello\'s `features`. The hello line above and `test/vectors/hello.json` hold it.',
     "an older receiver answers it `unknown op`.",
-    '`{"t":"req","id":"<id>","op":"close_all"}` -> `{"windows":<windows found>,"closed":<windows closed in time>}`.',
+    '`{"t":"req","id":"<id>","op":"close_all"}` -> `{"windows":<windows to close>,"closed":<windows closed in time>,"opened":<0 or 1>}`.',
+    `Then the receiver first calls \`chrome.windows.create(${JSON.stringify(OPENED_WINDOW)})\`, and on a Mac (\`chrome.runtime.getPlatformInfo\`) with \`"state":"minimized"\` too, best effort as the fetch window (C10)`,
+    "That window counts in `windows`, and `opened` is 1; an open that fails gives `opened` 0, and the other windows still close. The open is inside the bound below.",
     `(\`chrome.windows.getAll\` with \`windowTypes\` \`${JSON.stringify(WINDOW_TYPES)}\`), normal and incognito, and calls \`chrome.windows.remove\` for each, all at once.`,
     "No removal queue and no window rule (C10) applies: the browser's last window closes too.",
     `So the answer comes \`CLOSE_ALL_MS = ${CLOSE_ALL_MS}\` ms after the request at the latest, with the removes that answered by then.`,

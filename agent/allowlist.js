@@ -69,7 +69,7 @@ export function mainOps(chrome) {
     session_cookies_set: (req) => setSessionCookies(chrome, req, receiver(chrome).clock),
     cookies_remove: (req) => removeCookies(chrome, req, receiver(chrome).clock),
     // The close of every window before the service stops this Chrome (C4; close-all.js).
-    close_all: () => closeAll(chrome, receiver(chrome).clock),
+    close_all: () => closeAll(chrome, { ...receiver(chrome).clock, isMac: () => receiver(chrome).isMac() }),
   };
 }
 

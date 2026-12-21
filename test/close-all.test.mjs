@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { CLOSE_ALL_MS, WINDOW_TYPES, closeAll } from "../agent/close-all.js";
+import { CLOSE_ALL_MS, OPENED_WINDOW, WINDOW_TYPES, closeAll } from "../agent/close-all.js";
 import { mainOps } from "../agent/allowlist.js";
 import { OPS } from "../agent/bridge.js";
 import { FEATURES } from "../agent/link.js";
@@ -40,7 +40,7 @@ test("close_all removes every window of each type, normal and incognito, each on
   const f = makeFakeChrome();
   f.setTabs([NORMAL, INCOGNITO, SECOND]);
   const clock = fakeTimers();
-  assert.deepEqual(await closeAll(f.chrome, clock), { windows: 2, closed: 2 });
+  assert.deepEqual(await closeAll(f.chrome, clock), { windows: 2, closed: 2, opened: 0 });
   assert.deepEqual(f.callsTo("windows.getAll"), [[{ windowTypes: [...WINDOW_TYPES] }]]);
   assert.deepEqual(f.callsTo("windows.remove").map(([id]) => id).sort(), [1, 2]);
   for (const p of ["tabs.remove", "windows.create", "tabs.create", "debugger.sendCommand"]) assert.equal(f.callsTo(p).length, 0, `no ${p}`);
@@ -58,14 +58,14 @@ test("a remove that a beforeunload dialog holds: the answer comes at CLOSE_ALL_M
   assert.equal(answer, null, "no answer before the bound");
   assert.equal(clock.timers.filter((t) => !t.cleared && t.ms === CLOSE_ALL_MS).length, 1);
   await clock.fire(CLOSE_ALL_MS);
-  assert.deepEqual(answer, { windows: 2, closed: 1 });
+  assert.deepEqual(answer, { windows: 2, closed: 1, opened: 0 });
 });
 
 test("a remove that fails counts only in windows; a getAll that fails fails the request, one that never answers gives 0 and 0 at the bound", async () => {
   const f = makeFakeChrome();
   f.setTabs([NORMAL, INCOGNITO]);
   f.impl["windows.remove"] = (id) => (id === 2 ? Promise.reject(new Error("No window with id: 2.")) : Promise.resolve());
-  assert.deepEqual(await closeAll(f.chrome, fakeTimers()), { windows: 2, closed: 1 });
+  assert.deepEqual(await closeAll(f.chrome, fakeTimers()), { windows: 2, closed: 1, opened: 0 });
   const g = makeFakeChrome();
   g.impl["windows.getAll"] = () => Promise.reject(new Error("getAll failed"));
   await assert.rejects(closeAll(g.chrome, fakeTimers()), /getAll failed/);
@@ -75,8 +75,64 @@ test("a remove that fails counts only in windows; a getAll that fails fails the 
   let answer = null;
   void closeAll(h.chrome, clock).then((a) => { answer = a; });
   await clock.fire(CLOSE_ALL_MS);
-  assert.deepEqual(answer, { windows: 0, closed: 0 });
+  assert.deepEqual(answer, { windows: 0, closed: 0, opened: 0 });
   assert.equal(h.callsTo("windows.remove").length, 0);
+});
+
+test("a Chrome with no window of the default context (a start with --no-startup-window, or only incognito windows): the close opens one window there first, not minimized off a Mac, then closes every window with it", async () => {
+  for (const [tabs, found] of [[[], 0], [[INCOGNITO], 1]]) {
+    const f = makeFakeChrome();
+    f.setTabs(tabs);
+    const answer = await closeAll(f.chrome, { ...fakeTimers(), isMac: async () => false });
+    const made = f.callsTo("windows.create");
+    assert.deepEqual(made, [[{ url: "about:blank", focused: false }]], "one window of the default context, at about:blank, not focused");
+    assert.deepEqual(OPENED_WINDOW, { url: "about:blank", focused: false });
+    assert.deepEqual(answer, { windows: found + 1, closed: found + 1, opened: 1 });
+    const removed = f.callsTo("windows.remove").map(([id]) => id);
+    assert.equal(removed.length, found + 1, "the opened window closes with the others");
+    assert.ok(f.calls.findIndex(([p]) => p === "windows.create") < f.calls.findIndex(([p]) => p === "windows.remove"), "the open comes before the closes");
+    assert.equal(f.callsTo("windows.update").length, 0, "no minimize off a Mac");
+  }
+});
+
+test("on a Mac the opened window is minimized, best effort: createData has state minimized, and a window that Chrome gives in another state gets one update; a failed update warns and the close goes on", async () => {
+  const f = makeFakeChrome();
+  f.setTabs([]);
+  assert.deepEqual(await closeAll(f.chrome, { ...fakeTimers(), isMac: async () => true }), { windows: 1, closed: 1, opened: 1 });
+  assert.deepEqual(f.callsTo("windows.create"), [[{ url: "about:blank", focused: false, state: "minimized" }]]);
+  assert.equal(f.callsTo("windows.update").length, 0, "Chrome gave a minimized window: no update");
+  const g = makeFakeChrome();
+  g.setTabs([]);
+  g.impl["windows.create"] = async (data) => ({ id: 901, ...data, state: "normal" });
+  g.impl["windows.update"] = () => Promise.reject(new Error("update failed"));
+  const warned = [];
+  const warn = console.warn;
+  console.warn = (m) => warned.push(String(m));
+  try {
+    assert.deepEqual(await closeAll(g.chrome, { ...fakeTimers(), isMac: async () => true }), { windows: 1, closed: 1, opened: 1 });
+  } finally { console.warn = warn; }
+  assert.deepEqual(g.callsTo("windows.update"), [[901, { state: "minimized" }]]);
+  assert.deepEqual(g.callsTo("windows.remove"), [[901]]);
+  assert.deepEqual(warned, ["agentwatch receiver: the window that close_all opened did not minimize"]);
+});
+
+test("an open that fails leaves the count of opened 0 and the found windows still close; an open that never answers ends at CLOSE_ALL_MS with no close", async () => {
+  const f = makeFakeChrome();
+  f.setTabs([INCOGNITO]);
+  f.impl["windows.create"] = () => Promise.reject(new Error("create failed"));
+  assert.deepEqual(await closeAll(f.chrome, { ...fakeTimers(), isMac: async () => false }), { windows: 1, closed: 1, opened: 0 });
+  assert.deepEqual(f.callsTo("windows.remove"), [[INCOGNITO.windowId]]);
+  const g = makeFakeChrome();
+  g.setTabs([]);
+  g.impl["windows.create"] = () => new Promise(() => {});
+  const clock = fakeTimers();
+  let answer = null;
+  void closeAll(g.chrome, { ...clock, isMac: async () => false }).then((a) => { answer = a; });
+  await flush();
+  assert.equal(answer, null);
+  await clock.fire(CLOSE_ALL_MS);
+  assert.deepEqual(answer, { windows: 0, closed: 0, opened: 0 });
+  assert.equal(g.callsTo("windows.remove").length, 0);
 });
 
 test("channel main answers close_all with the counts; the hello lists the feature close_all, as hello.json does", async () => {
@@ -84,7 +140,7 @@ test("channel main answers close_all with the counts; the hello lists the featur
   const mark = s.f.calls.length;
   s.sendMain({ t: "req", id: "close-1", op: "close_all" });
   await flush();
-  assert.deepEqual(s.resOf("close-1"), [{ t: "res", id: "close-1", ok: true, data: { windows: 2, closed: 2 } }]);
+  assert.deepEqual(s.resOf("close-1"), [{ t: "res", id: "close-1", ok: true, data: { windows: 2, closed: 2, opened: 0 } }]);
   assert.deepEqual(callsSince(s.f, mark).filter(([p]) => p === "windows.remove").map(([, [id]]) => id).sort(), [1, 2]);
   assert.ok(FEATURES.includes("close_all"));
   const H = JSON.parse(readFileSync(new URL("./vectors/hello.json", import.meta.url), "utf8"));

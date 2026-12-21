@@ -1052,14 +1052,22 @@ it.
   and `test/vectors/hello.json` hold it. From stage 3 agent-browser's service sends `close_all` only to such a
   receiver; an older receiver answers it `unknown op`.
 - The request: `{"t":"req","id":"<id>","op":"close_all"}` ->
-  `{"windows":<windows found>,"closed":<windows closed in time>}`. The receiver reads every window of each type
-  (`chrome.windows.getAll` with `windowTypes` `["normal","popup","panel","app","devtools"]`), normal and incognito,
-  and calls `chrome.windows.remove` for each, all at once. No removal queue and no window rule (C10) applies: the
-  browser's last window closes too. A remove that fails, or that has not answered by the bound, counts only in
-  `windows`. The request takes no other key, and it needs no `set_scopes`.
+  `{"windows":<windows to close>,"closed":<windows closed in time>,"opened":<0 or 1>}`. The receiver reads every
+  window of each type (`chrome.windows.getAll` with `windowTypes` `["normal","popup","panel","app","devtools"]`),
+  normal and incognito, and calls `chrome.windows.remove` for each, all at once. No removal queue and no window rule
+  (C10) applies: the browser's last window closes too. A remove that fails, or that has not answered by the bound,
+  counts only in `windows`. The request takes no other key, and it needs no `set_scopes`.
+- No window of the default context (the receiver 0.3.33). A Chrome that started with `--no-startup-window` and never
+  opened a window, or one with only incognito windows, has no window of the default context to close, so the close
+  would write nothing. Then the receiver first calls `chrome.windows.create({"url":"about:blank","focused":false})`,
+  and on a Mac (`chrome.runtime.getPlatformInfo`) with `"state":"minimized"` too, best effort as the fetch window
+  (C10): when the window that Chrome gives is not `minimized`, one `chrome.windows.update` with
+  `{"state":"minimized"}`, and a failure logs one warning; no read follows, as the window closes at once. That window
+  counts in `windows`, and `opened` is 1; an open that fails gives `opened` 0, and the other windows still close. The
+  open is inside the bound below.
 - The bound. A page's `beforeunload` dialog can hold a remove. So the answer comes `CLOSE_ALL_MS = 2000` ms after the
   request at the latest, with the removes that answered by then. A `windows.getAll` that has not answered by then
-  gives `{"windows":0,"closed":0}`; one that fails fails the request with its error.
+  gives `{"windows":0,"closed":0,"opened":0}`; one that fails fails the request with its error.
 - No client reaches it. The request is on channel `main`, which from stage 3 carries only agent-browser's service's
   own requests. A client of the relay reaches the receiver only through the bridge channel (C10), and no bridge op
   closes a window with no window rule: the bridge answers an op `close_all` `unknown op`, and a client's
@@ -1073,7 +1081,12 @@ it.
   with no close both were lost in 2 of 2 runs. Headed (on Xvfb): Chrome exited by itself 108 to 118 ms after the
   close, and both stayed in 3 of 3 runs; with no close and SIGTERM both were lost. The receiver's own calls (every
   window closed from its worker with `chrome.windows.remove`, a cookie set 3 s before, SIGTERM 1 s later): the cookie
-  stayed in 2 of 2 runs, and with no close it was lost in 2 of 2 runs. A CDP `Browser.close` through
+  stayed in 2 of 2 runs, and with no close it was lost in 2 of 2 runs. A Chrome with `--no-startup-window` (headed on
+  Xvfb, no window, a cookie set by CDP 0.3 s before): SIGTERM with no close lost it in 3 of 3 runs; the receiver's
+  open of one window and the close of every window, then SIGTERM 1 s later (that Chrome runs on with no window), kept
+  it in 3 of 3 runs, with `"state":"minimized"` in the open's `createData` too. On Linux with no window manager Chrome
+  gives no minimized window (its `state` stays `normal`, also after `chrome.windows.update`), so only a Mac can show
+  the minimized window's case. A CDP `Browser.close` through
   `chrome.debugger` is no way: on an extension's tab session Chrome answers
   `{"code":-32601,"message":"'Browser.close' wasn't found"}`.
 - The shared vector: `test/vectors/hello.json` (the features).
